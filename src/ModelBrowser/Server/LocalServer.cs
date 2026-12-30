@@ -475,6 +475,20 @@ public sealed class LocalServer : IAsyncDisposable
                             result.Warnings.Add("人物卡 " + info.Id + "：" + outcome.Error);
                     }
                 }
+                // 人物卡姓名栏是导入内容的权威来源：导入后把其中文名同步到关系网，
+                // 避免卡面已经改名、节点与手动改名 API 仍停留在旧名。
+                var namesUpdated = 0;
+                foreach (var change in result.NameChanges)
+                {
+                    if (_cards.GetCard(change.CharacterId) == null) continue;
+                    if (!_characters.HasCharacter(change.CharacterId)) continue;
+                    var nameError = _characters.SyncCnNameFromCardImport(change.CharacterId, change.CnName, out var nameChanged);
+                    if (nameError != null)
+                        result.Warnings.Add("人物卡 " + change.CharacterId + " 的中文名「" + change.CnName +
+                                            "」未同步到关系网：" + nameError);
+                    else if (nameChanged)
+                        namesUpdated++;
+                }
                 var relationsUpdated = 0;
                 foreach (var edit in result.RelationEdits)
                 {
@@ -493,7 +507,8 @@ public sealed class LocalServer : IAsyncDisposable
                     return;
                 }
                 ServerLog("CARDS import " + format + " updated=" + result.Updated + " errors=" + result.Errors.Count +
-                    " charactersAdded=" + charactersAdded + " relationsUpdated=" + relationsUpdated +
+                    " charactersAdded=" + charactersAdded + " namesUpdated=" + namesUpdated +
+                    " relationsUpdated=" + relationsUpdated +
                     " warnings=" + result.Warnings.Count);
                 await WriteJsonAsync(res, 200, new
                 {
@@ -502,6 +517,7 @@ public sealed class LocalServer : IAsyncDisposable
                     errors = result.Errors,
                     warnings = result.Warnings,
                     charactersAdded,
+                    namesUpdated,
                     relationsUpdated,
                 });
                 return;
@@ -813,20 +829,26 @@ public sealed class LocalServer : IAsyncDisposable
                     await WriteJsonAsync(res, 400, new { error = validation });
                     return;
                 }
-                var oldName = character.CnName;
+                // 关系网与人物卡可能因旧版「导入只改卡面」而不同步：判断是否变化时
+                // 必须同时看两处，不能只比较关系网里的旧中文名，否则会误报“没有变化”。
+                var storedName = character.CnName;
+                var cardName = _cards.GetDisplayedCnName(characterId);
+                var displayedName = string.IsNullOrEmpty(cardName) ? storedName : cardName!;
+                var graphNeedsChange = newName != storedName;
+                var cardNeedsChange = cardName != null && cardName != newName;
                 if (preview)
                 {
-                    if (newName == oldName)
+                    if (!graphNeedsChange && !cardNeedsChange)
                     {
-                        await WriteJsonAsync(res, 200, new { ok = true, unchanged = true, oldName, newName, matches = Array.Empty<object>() });
+                        await WriteJsonAsync(res, 200, new { ok = true, unchanged = true, oldName = displayedName, newName, matches = Array.Empty<object>() });
                         return;
                     }
-                    var matches = _cards.FindNameMatches(oldName);
+                    var matches = cardNeedsChange ? _cards.FindNameMatches(cardName) : new List<CardNameMatch>();
                     await WriteJsonAsync(res, 200, new
                     {
                         ok = true,
                         unchanged = false,
-                        oldName,
+                        oldName = displayedName,
                         newName,
                         matches = matches.Select(m => new
                         {
@@ -840,36 +862,43 @@ public sealed class LocalServer : IAsyncDisposable
                     });
                     return;
                 }
-                if (newName == oldName)
+                if (!graphNeedsChange && !cardNeedsChange)
                 {
                     await WriteJsonAsync(res, 200, new
                     {
-                        ok = true, characterId, unchanged = true, oldName, newName,
+                        ok = true, characterId, unchanged = true, oldName = displayedName, newName,
                         headerUpdated = false, replacedFields = 0, replacedOccurrences = 0, cardsChanged = 0,
                     });
                     return;
                 }
-                var renamed = _characters.RenameCharacterCn(characterId, newName);
-                if (renamed.Error != null)
+                if (graphNeedsChange)
                 {
-                    await WriteJsonAsync(res, 500, new { error = renamed.Error });
-                    return;
+                    var renamed = _characters.RenameCharacterCn(characterId, newName);
+                    if (renamed.Error != null)
+                    {
+                        await WriteJsonAsync(res, 500, new { error = renamed.Error });
+                        return;
+                    }
                 }
-                var cardOutcome = _cards.RenameCharacterCn(characterId, oldName, newName, replaceKeys);
-                if (!cardOutcome.Ok)
+                var cardOutcome = new CardRenameOutcome();
+                if (cardNeedsChange)
                 {
-                    _characters.RestoreCnName(characterId, oldName);
-                    await WriteJsonAsync(res, 500, new { error = cardOutcome.Error ?? "保存人物卡失败" });
-                    return;
+                    cardOutcome = _cards.RenameCharacterCn(characterId, cardName!, newName, replaceKeys);
+                    if (!cardOutcome.Ok)
+                    {
+                        if (graphNeedsChange) _characters.RestoreCnName(characterId, storedName);
+                        await WriteJsonAsync(res, 500, new { error = cardOutcome.Error ?? "保存人物卡失败" });
+                        return;
+                    }
                 }
-                ServerLog("CHAR rename " + characterId + " " + oldName + " -> " + newName +
+                ServerLog("CHAR rename " + characterId + " " + displayedName + " -> " + newName +
                           " fields=" + cardOutcome.ReplacedFields + " occurrences=" + cardOutcome.ReplacedOccurrences);
                 await WriteJsonAsync(res, 200, new
                 {
                     ok = true,
                     characterId,
                     unchanged = false,
-                    oldName,
+                    oldName = displayedName,
                     newName,
                     headerUpdated = cardOutcome.HeaderUpdated,
                     replacedFields = cardOutcome.ReplacedFields,

@@ -179,6 +179,8 @@
   function openModal(opts) {
     $('modalTitle').textContent = opts.title || '';
     $('modalErr').textContent = '';
+    var modalEl = document.querySelector('#modalMask .modal');
+    if (modalEl) modalEl.className = 'modal' + (opts.modalClass ? ' ' + opts.modalClass : '');
     var body = $('modalBody');
     body.innerHTML = '';
     if (opts.buildBody) opts.buildBody(body);
@@ -1808,6 +1810,29 @@
   var dragDepth = 0;
   var dropCard = null;
   var dropGraphNode = null;
+  var internalDrag = false;
+
+  // 页面内部的图片/文字/缩略图拖拽也会产生 dataTransfer，不能让它们被当成
+  // “外部拖入的图片文件”而覆盖人物头像。真正的文件从资源管理器等外部拖入时
+  // 本页不会收到 dragstart；内部拖拽则打上标记并统一忽略。
+  window.addEventListener('dragstart', function (e) {
+    internalDrag = true;
+    try {
+      if (e.dataTransfer) e.dataTransfer.setData('application/x-mb-internal-drag', '1');
+    } catch (err) { /* ignore */ }
+  }, true);
+  window.addEventListener('dragend', function () { internalDrag = false; }, true);
+  window.addEventListener('blur', function () { internalDrag = false; });
+
+  function isInternalDrag(e) {
+    if (internalDrag) return true;
+    var types = e && e.dataTransfer && e.dataTransfer.types;
+    if (!types) return false;
+    for (var i = 0; i < types.length; i++) {
+      if (types[i] === 'application/x-mb-internal-drag') return true;
+    }
+    return false;
+  }
 
   function motionCardAtPoint(e) {
     if (ui.tab !== 'motions') return null;
@@ -1837,6 +1862,13 @@
 
   window.addEventListener('dragenter', function (e) {
     e.preventDefault();
+    if (isInternalDrag(e)) {
+      dragDepth = 0;
+      setDropCard(null);
+      setDropGraphNode(null);
+      veil.classList.remove('show');
+      return;
+    }
     dragDepth++;
     var gnode = graphNodeAtPoint(e);
     if (gnode) {
@@ -1856,6 +1888,10 @@
   });
   window.addEventListener('dragover', function (e) {
     e.preventDefault();
+    if (isInternalDrag(e)) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+      return;
+    }
     var gnode = graphNodeAtPoint(e);
     if (gnode) {
       setDropGraphNode(gnode);
@@ -1885,6 +1921,13 @@
   });
   window.addEventListener('drop', function (e) {
     e.preventDefault();
+    if (isInternalDrag(e)) {
+      dragDepth = 0;
+      setDropCard(null);
+      setDropGraphNode(null);
+      veil.classList.remove('show');
+      return;
+    }
     var gnode = dropGraphNode || graphNodeAtPoint(e);
     var card = gnode ? null : (dropCard || motionCardAtPoint(e));
     dragDepth = 0;

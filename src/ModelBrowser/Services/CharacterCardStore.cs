@@ -39,6 +39,12 @@ public sealed class CardRelationEdit
     public string Text { get; set; } = "";
 }
 
+public sealed class CardCnNameChange
+{
+    public string CharacterId { get; set; } = "";
+    public string CnName { get; set; } = "";
+}
+
 public sealed class CardNameMatch
 {
     public string Key { get; set; } = "";
@@ -77,6 +83,7 @@ public sealed class CardImportResult
     public List<string> Errors { get; set; } = new();
     public List<string> Warnings { get; set; } = new();
     public List<CardRelationEdit> RelationEdits { get; set; } = new();
+    public List<CardCnNameChange> NameChanges { get; set; } = new();
     public List<NewCharacterInfo> NewCharacters { get; set; } = new();
 }
 
@@ -187,6 +194,16 @@ public sealed class CharacterCardStore
     public CharacterCard? GetCard(string id)
     {
         lock (_gate) return _byId.TryGetValue(id, out var c) ? Clone(c) : null;
+    }
+
+    /// <summary>返回人物卡「姓名/称号」中显示的中文名；没有该姓名栏时返回 null。</summary>
+    public string? GetDisplayedCnName(string characterId)
+    {
+        lock (_gate)
+        {
+            if (!_byId.TryGetValue(characterId, out var card)) return null;
+            return CardCnName(card);
+        }
     }
 
     // ------------------------------------------------------------ rarity ---
@@ -685,6 +702,9 @@ public sealed class CharacterCardStore
                 }
                 ReplaceLocked(next);
                 changed.Add(pc.Id);
+                var cnName = CardCnName(next);
+                if (cnName != null)
+                    result.NameChanges.Add(new CardCnNameChange { CharacterId = pc.Id, CnName = cnName });
                 var relEdit = FindRelationEdit(next);
                 if (relEdit != null) result.RelationEdits.Add(relEdit);
             }
@@ -776,6 +796,9 @@ public sealed class CharacterCardStore
                 }
                 ReplaceLocked(next);
                 changed.Add(id);
+                var cnName = CardCnName(next);
+                if (cnName != null)
+                    result.NameChanges.Add(new CardCnNameChange { CharacterId = id, CnName = cnName });
                 if (relCol >= 0)
                 {
                     var relEdit = FindRelationEdit(next);
@@ -799,7 +822,8 @@ public sealed class CharacterCardStore
     {
         raw = (raw ?? "").Trim();
         if (raw.Length == 0) return (fallback, fallback, "");
-        var m = Regex.Match(raw, @"^(.+?)\s*[（(](.+)[）)]\s*$");
+        // 英文名可能自带半角括号（如 luna (2)），只用最后一组不嵌套的括号拆中文名/称号。
+        var m = Regex.Match(raw, @"^(.+?)\s*[（(]([^（(）)]+)[）)]\s*$");
         if (!m.Success) return (raw, raw, "");
         var en = m.Groups[1].Value.Trim();
         var inside = m.Groups[2].Value.Trim();
@@ -809,6 +833,15 @@ public sealed class CharacterCardStore
         title = title.Trim('“', '”', '"', '\'', '「', '」', '『', '』', ' ');
         if (cn.Length == 0) cn = en;
         return (en, cn, title);
+    }
+
+    private static string? CardCnName(CharacterCard card)
+    {
+        var nameTitle = HeaderValue(card, "姓名/称号");
+        if (nameTitle.Length == 0) return null;
+        var parsed = ParseNameTitle(nameTitle, card.Name);
+        var cn = parsed.cn.Trim();
+        return cn.Length > 0 ? cn : null;
     }
 
     private static string HeaderValue(CharacterCard card, string label)

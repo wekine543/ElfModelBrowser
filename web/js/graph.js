@@ -472,7 +472,8 @@
 
   function parseCardName(raw, fallbackEn, fallbackCn, fallbackTitle) {
     raw = String(raw || '').trim();
-    var m = raw.match(/^([^（(]+?)\s*[（(]([^）)]+)[）)]\s*$/);
+    // 英文名可能自带半角括号（如 luna (2)），只用最后一组不嵌套的括号拆中文名/称号。
+    var m = raw.match(/^(.+?)\s*[（(]([^（(）)]+)[）)]\s*$/);
     if (m) {
       var en = m[1].trim();
       var parts = m[2].trim().split(/\s*\/\s*/);
@@ -549,6 +550,234 @@
     handle.close();
   }
 
+  // ------------------------------------------------------ rarity board --
+
+  var TIER_DESC = { SSR: '顶级', SR: '精锐', R: '普通' };
+
+  function characterRarity(c) {
+    var card = c && cardById(c.id);
+    return cardRarity(card ? cardHeaderValue(card, '稀有度') : 'R');
+  }
+
+  function rarityBoardSortKey(c) {
+    var card = cardById(c.id);
+    return card && typeof card.order === 'number' && card.order > 0 ? card.order : 1e9;
+  }
+
+  function rarityBoardCardHtml(c, state) {
+    var rar = characterRarity(c);
+    var name = c.cnName || c.name || c.id || '';
+    var en = c.name || c.id || '';
+    var pending = !!(state.pending && state.pending[c.id]);
+    var img = c.avatar
+      ? '<img src="' + esc(avatarUrl(c)) + '" alt="" draggable="false" loading="lazy">'
+      : '';
+    return '<div class="tier-card' + (pending ? ' pending' : '') + '" data-id="' + esc(c.id) + '" data-tier="' + rar.badge +
+      '" draggable="' + (pending ? 'false' : 'true') + '" title="' +
+      esc(name + (en && en !== name ? '（' + en + '）' : '') + ' · ' + rar.badge + ' · 拖拽调整稀有度') + '">' +
+      '<div class="tier-card-av"><span class="tier-card-initial">' + esc(initialOf(c)) + '</span>' + img + '</div>' +
+      '<div class="tier-card-name">' + esc(name) + '</div>' +
+      '<div class="tier-card-en">' + esc(en && en !== name ? en : '') + '</div>' +
+      '</div>';
+  }
+
+  function renderRarityBoard(state) {
+    var board = state.board;
+    if (!board || !document.body.contains(board)) return;
+    var host = board.closest ? board.closest('.modal-body') : null;
+    var scrollTop = host ? host.scrollTop : 0;
+    var groups = { SSR: [], SR: [], R: [] };
+    st.chars.forEach(function (c) {
+      var tier = characterRarity(c).badge;
+      (groups[tier] || groups.R).push(c);
+    });
+    RARITY_OPTIONS.forEach(function (tier) {
+      groups[tier].sort(function (a, b) { return rarityBoardSortKey(a) - rarityBoardSortKey(b); });
+    });
+    var html = '<div class="tier-board-head"><span><b>拖拽</b>头像卡片到其他等级，松开后自动保存</span><em>共 ' +
+      st.chars.length + ' 位人物</em></div>';
+    RARITY_OPTIONS.forEach(function (tier) {
+      var list = groups[tier];
+      var cardsHtml = list.length
+        ? list.map(function (c) { return rarityBoardCardHtml(c, state); }).join('')
+        : '<div class="tier-empty">将此处的卡片拖到这里</div>';
+      html += '<section class="tier-row tier-' + tier.toLowerCase() + '" data-tier="' + tier + '">' +
+        '<div class="tier-label"><div class="tier-rank">' + tier + '</div>' +
+        '<div class="tier-desc">' + esc(TIER_DESC[tier] || '') + '</div>' +
+        '<div class="tier-count">' + list.length + ' 人</div></div>' +
+        '<div class="tier-items">' + cardsHtml + '</div></section>';
+    });
+    board.innerHTML = html;
+    state.hoverRow = null;
+    if (host) host.scrollTop = scrollTop;
+  }
+
+  function tierDragHasCard(e) {
+    var types = e && e.dataTransfer && e.dataTransfer.types;
+    if (!types) return false;
+    for (var i = 0; i < types.length; i++) {
+      if (types[i] === 'application/x-mb-tier-card') return true;
+    }
+    return false;
+  }
+
+  function clearTierDragUi(state) {
+    if (state.hoverRow) {
+      state.hoverRow.classList.remove('drag-over');
+      state.hoverRow = null;
+    }
+    if (!state.board) return;
+    var rows = state.board.querySelectorAll('.tier-row.drag-over');
+    for (var i = 0; i < rows.length; i++) rows[i].classList.remove('drag-over');
+    var cards = state.board.querySelectorAll('.tier-card.dragging');
+    for (var j = 0; j < cards.length; j++) cards[j].classList.remove('dragging');
+  }
+
+  function bindRarityBoard(state) {
+    var board = state.board;
+    if (!board) return;
+    board.addEventListener('dragstart', function (ev) {
+      var card = ev.target && ev.target.closest ? ev.target.closest('.tier-card') : null;
+      if (!card || card.classList.contains('pending')) { ev.preventDefault(); return; }
+      var id = card.getAttribute('data-id');
+      if (!id || !st.byId[id]) { ev.preventDefault(); return; }
+      state.dragId = id;
+      card.classList.add('dragging');
+      if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = 'move';
+        try {
+          ev.dataTransfer.setData('application/x-mb-tier-card', id);
+          ev.dataTransfer.setData('text/plain', id);
+        } catch (err) { /* ignore */ }
+      }
+    });
+    board.addEventListener('dragend', function () {
+      clearTierDragUi(state);
+      state.dragId = '';
+    });
+    board.addEventListener('dragover', function (ev) {
+      var row = ev.target && ev.target.closest ? ev.target.closest('.tier-row') : null;
+      if (!row) return;
+      if (!state.dragId && !tierDragHasCard(ev)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+      if (state.hoverRow && state.hoverRow !== row) state.hoverRow.classList.remove('drag-over');
+      state.hoverRow = row;
+      row.classList.add('drag-over');
+      var host = board.closest ? board.closest('.modal-body') : null;
+      if (host) {
+        var rect = host.getBoundingClientRect();
+        if (ev.clientY < rect.top + 52) host.scrollTop -= 22;
+        else if (ev.clientY > rect.bottom - 52) host.scrollTop += 22;
+      }
+    });
+    board.addEventListener('dragleave', function (ev) {
+      var row = ev.target && ev.target.closest ? ev.target.closest('.tier-row') : null;
+      if (!row) return;
+      var to = ev.relatedTarget;
+      if (to && row.contains && row.contains(to)) return;
+      row.classList.remove('drag-over');
+      if (state.hoverRow === row) state.hoverRow = null;
+    });
+    board.addEventListener('drop', function (ev) {
+      var row = ev.target && ev.target.closest ? ev.target.closest('.tier-row') : null;
+      if (!row) return;
+      var id = state.dragId;
+      if (!id && ev.dataTransfer) {
+        try {
+          id = ev.dataTransfer.getData('application/x-mb-tier-card') || ev.dataTransfer.getData('text/plain');
+        } catch (err) { /* ignore */ }
+      }
+      if (!id || !st.byId[id]) return;
+      var tier = row.getAttribute('data-tier');
+      if (!tier) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearTierDragUi(state);
+      state.dragId = '';
+      if (state.pending[id]) return;
+      if (characterRarity(st.byId[id]).badge === tier) return;
+      moveTierCard(state, id, tier);
+    });
+    board.addEventListener('error', function (ev) {
+      var img = ev.target;
+      if (img && img.tagName === 'IMG' && img.closest && img.closest('.tier-card')) img.style.display = 'none';
+    }, true);
+  }
+
+  function moveTierCard(state, id, tier) {
+    var c = st.byId[id];
+    var card = cardById(id);
+    if (!c || !card) {
+      cfg.toast('人物卡不存在，无法修改稀有度');
+      return;
+    }
+    state.pending[id] = tier;
+    var pendingCards = state.board ? state.board.querySelectorAll('.tier-card') : [];
+    for (var i = 0; i < pendingCards.length; i++) {
+      if (pendingCards[i].getAttribute('data-id') !== id) continue;
+      pendingCards[i].classList.add('pending');
+      pendingCards[i].setAttribute('draggable', 'false');
+    }
+    cfg.api('/api/characters/' + encodeURIComponent(id) + '/rarity', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rarity: tier })
+    }).then(function (res) {
+      delete state.pending[id];
+      var nextRarity = (res && res.rarity) || tier;
+      setCardRarity(cardById(id) || card, nextRarity);
+      applyNodeRarities();
+      if (st.selected === id && st.active) {
+        st.detailSig = '';
+        renderDetail();
+      }
+      if (!state.closed) renderRarityBoard(state);
+      var who = '「' + (c.cnName || c.name || c.id) + '」';
+      cfg.toast(res && res.unchanged
+        ? who + '的稀有度已是 ' + nextRarity
+        : '已将' + who + '的稀有度设为 ' + nextRarity);
+    }).catch(function (e) {
+      delete state.pending[id];
+      if (!state.closed) renderRarityBoard(state);
+      cfg.toast('稀有度保存失败：' + (e && e.message ? e.message : String(e)));
+    });
+  }
+
+  function openRarityBoard() {
+    if (!st.cards || !Object.keys(st.cards).length) {
+      cfg.toast('人物卡正在加载，请稍后再试');
+      var waiting = st.cardsLoading || loadCards(true);
+      if (waiting && waiting.then) {
+        waiting.then(function () {
+          if (st.cards && Object.keys(st.cards).length) openRarityBoard();
+        });
+      }
+      return;
+    }
+    var state = { board: null, dragId: '', hoverRow: null, pending: {}, closed: false };
+    cfg.openModal({
+      title: '稀有度评级',
+      modalClass: 'tier-modal',
+      buildBody: function (body) {
+        body.innerHTML = '<div class="tier-board" id="tierBoard"></div>';
+        state.board = body.querySelector('#tierBoard');
+        bindRarityBoard(state);
+        renderRarityBoard(state);
+      },
+      buttons: [
+        { label: '完成', kind: 'primary', id: 'tierBoardDone', onClick: function (h) { h.close(); } }
+      ],
+      onClose: function () {
+        state.closed = true;
+        state.dragId = '';
+        clearTierDragUi(state);
+        if (st.active && st.selected) { st.detailSig = ''; renderDetail(); }
+      }
+    });
+  }
+
   function openCardsExport() {
     cfg.openModal({
       title: '导出人物卡',
@@ -585,6 +814,7 @@
       buildBody: function (body) {
         var ok = '已导入 <b>' + esc(String(res.updated || 0)) + '</b> 张人物卡';
         if (res && res.charactersAdded) ok += '，新建 <b>' + esc(String(res.charactersAdded)) + '</b> 个人物节点';
+        if (res && res.namesUpdated) ok += '，同步 <b>' + esc(String(res.namesUpdated)) + '</b> 位人物中文名';
         if (res && res.relationsUpdated) ok += '，更新 <b>' + esc(String(res.relationsUpdated)) + '</b> 位人物的关系网';
         ok += errors.length ? '，未导入 ' + esc(String(errors.length)) + ' 条。' : '。';
         var h = '<div class="card-io"><div class="card-io-ok">' + ok + '</div>';
@@ -592,8 +822,8 @@
           h += '<div class="card-io-errors">' + errors.map(function (e) { return '<div>' + esc(e) + '</div>'; }).join('') + '</div>';
         }
         if (warnings.length) {
-          h += '<div class="card-io-warnings"><div class="ciw-head">关系网有 ' + esc(String(warnings.length)) +
-            ' 条无效内容已跳过，其余关系已按导入文本整组覆盖：</div>' +
+            h += '<div class="card-io-warnings"><div class="ciw-head">有 ' + esc(String(warnings.length)) +
+              ' 条提示，部分内容未生效：</div>' +
             warnings.map(function (e) { return '<div>' + esc(e) + '</div>'; }).join('') + '</div>';
         }
         h += '</div>';
@@ -638,7 +868,7 @@
         handle.setBusy(false);
         handle.close();
         loadCards(true);
-        if (res && (res.relationsUpdated || res.charactersAdded)) {
+        if (res && (res.relationsUpdated || res.charactersAdded || res.namesUpdated)) {
           refreshGraphData().catch(function (e) {
             cfg.toast('人物关系网刷新失败：' + (e && e.message ? e.message : e));
           });
@@ -648,6 +878,7 @@
         } else {
           cfg.toast('已导入 ' + ((res && res.updated) || 0) + ' 张人物卡' +
             (res && res.charactersAdded ? '，新建 ' + res.charactersAdded + ' 个人物节点' : '') +
+            (res && res.namesUpdated ? '，同步 ' + res.namesUpdated + ' 位人物中文名' : '') +
             (res && res.relationsUpdated ? '，已更新人物关系网' : ''));
         }
       }).catch(function (e) {
@@ -668,6 +899,7 @@
           '</div>' +
           '<div class="card-io-note">CSV 建议先「导出 CSV 表格」，改完整表导入；只修改部分列时，未包含的列保持原值，空单元格会清空该字段。</div>' +
           '<div class="card-io-note">人物卡中的「关系网」按 <b>英文名（关系名）、英文名（关系名）</b> 的格式解析：导入时会整组覆盖该人物原有关系，无效人名或格式会跳过并在结果中提示。</div>' +
+          '<div class="card-io-note">人物卡「姓名/称号」中的中文名会在导入时同步到关系网与人物节点；如果该名字已被其他人物使用，会在结果中提示并保留原名。</div>' +
           '<div class="card-io-note">遇到新的角色编号会自动创建人物节点（缺少图片时头像区域留空），之后把 PNG / JPG / WebP 图片拖到节点上即可设为头像。</div>' +
           '</div>';
         fileInput = body.querySelector('#cardsImportFile');
@@ -796,13 +1028,16 @@
       card.className = 'g-node-card';
       var bar = document.createElement('div');
       bar.className = 'g-node-codebar';
-      bar.innerHTML = '<span>' + esc(c.id || '') + '</span><i class="g-node-dot"></i>';
+      bar.innerHTML = '<span>' + esc(c.id || '') + '</span>';
       var photo = document.createElement('div');
       photo.className = 'g-node-photo';
       if (c.avatar) {
         var img = document.createElement('img');
         img.alt = c.cnName || c.name || '';
         img.src = avatarUrl(c);
+        // 节点头像只用于展示，禁止从关系图内部拖出或拖到其他节点。
+        img.draggable = false;
+        img.addEventListener('dragstart', function (ev) { ev.preventDefault(); });
         img.addEventListener('error', function () {
           photo.classList.add('noimg');
           if (img.parentNode === photo) photo.removeChild(img);
@@ -958,12 +1193,75 @@
       st.squads.length + ' 支小队 · 已绑定模型 ' + bound + '</div>';
   }
 
+  function nodeParticleSeed(id) {
+    var h = 2166136261;
+    var text = String(id || '');
+    for (var i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0) || 1;
+  }
+
+  // 已绑定模型的节点在四周生成少量光点粒子，颜色继承节点的稀有度变量。
+  function buildNodeParticles(id) {
+    var box = document.createElement('div');
+    box.className = 'g-node-particles';
+    box.setAttribute('aria-hidden', 'true');
+    var seed = nodeParticleSeed(id);
+    function rand() {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    }
+    var anchors = [
+      [18, -4], [50, -5], [83, -4],
+      [108, 24], [109, 63], [108, 100],
+      [84, 136], [51, 137], [19, 136],
+      [-4, 100], [-5, 63], [-4, 24]
+    ];
+    for (var i = 0; i < anchors.length; i++) {
+      var x = anchors[i][0] + (rand() - 0.5) * 5;
+      var y = anchors[i][1] + (rand() - 0.5) * 5;
+      var angle = Math.atan2(y - 66, x - 52) + (rand() - 0.5) * 0.7;
+      var dist = 9 + rand() * 14;
+      var dx = Math.cos(angle) * dist;
+      var dy = Math.sin(angle) * dist - 2 - rand() * 4;
+      var size = 3.0 + rand() * 2.6;
+      var dur = 2.2 + rand() * 1.9;
+      var delay = -rand() * dur;
+      var sc = 0.55 + rand() * 0.45;
+      var p = document.createElement('i');
+      p.className = 'g-node-particle';
+      p.style.left = x.toFixed(1) + 'px';
+      p.style.top = y.toFixed(1) + 'px';
+      p.style.setProperty('--dx', dx.toFixed(1) + 'px');
+      p.style.setProperty('--dy', dy.toFixed(1) + 'px');
+      p.style.setProperty('--s', size.toFixed(1) + 'px');
+      p.style.setProperty('--dur', dur.toFixed(2) + 's');
+      p.style.setProperty('--delay', delay.toFixed(2) + 's');
+      p.style.setProperty('--sc', sc.toFixed(2));
+      box.appendChild(p);
+    }
+    return box;
+  }
+
+  function syncNodeParticles(node, id, bound) {
+    var existing = node.querySelector('.g-node-particles');
+    if (!bound) {
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      return;
+    }
+    if (existing) return;
+    node.insertBefore(buildNodeParticles(id), node.firstChild);
+  }
+
   function updateNodeBinding(id) {
     var node = st.nodeEls[id];
     var c = st.byId[id];
     if (!node || !c) return;
     var b = st.bindings[id];
     node.classList.toggle('has-model', !!b);
+    syncNodeParticles(node, id, !!b);
     var f = st.factionById[c.factionId];
     var sq = st.squadById[c.squadId];
     var title = (c.cnName || c.name) + (c.name && c.name !== c.cnName ? '（' + c.name + '）' : '') +
@@ -2392,6 +2690,8 @@
     if (cardsExportBtn) cardsExportBtn.addEventListener('click', openCardsExport);
     var cardsImportBtn = $('cardsImportBtn');
     if (cardsImportBtn) cardsImportBtn.addEventListener('click', openCardsImport);
+    var rarityBoardBtn = $('rarityBoardBtn');
+    if (rarityBoardBtn) rarityBoardBtn.addEventListener('click', openRarityBoard);
     var searchEl = $('search');
     if (searchEl) {
       searchEl.addEventListener('input', function () {

@@ -343,6 +343,44 @@ public sealed class CharacterStore
         }
     }
 
+    /// <summary>
+    /// 人物卡导入后把卡面中文名同步到关系网。校验规则与手动改名一致；
+    /// 返回 null 表示成功（changed 表示是否真的写入了新名字）。
+    /// </summary>
+    public string? SyncCnNameFromCardImport(string characterId, string? rawNewName, out bool changed)
+    {
+        changed = false;
+        var newName = NormalizeCnName(rawNewName);
+        lock (_gate)
+        {
+            if (!_byId.TryGetValue(characterId, out var c)) return "人物不存在";
+            var oldName = c.CnName;
+            // 先在锁内确认是否需要改动：种子数据本来就有同名人物（如两位「艾拉」），
+            // 原样导入时不应因为历史重名而反复报“未同步”。
+            if (oldName == newName) return null;
+            var error = ValidateCnNameRename(characterId, newName);
+            if (error != null) return error;
+            var hadOverride = _cnNameOverrides.TryGetValue(characterId, out var prevOverride);
+            c.CnName = newName;
+            _cnNameOverrides[characterId] = newName;
+            try
+            {
+                SaveCustomLocked();
+            }
+            catch (Exception ex)
+            {
+                c.CnName = oldName;
+                if (hadOverride) _cnNameOverrides[characterId] = prevOverride!;
+                else _cnNameOverrides.Remove(characterId);
+                _log?.Invoke("character rename by card import failed " + characterId + ": " + ex.Message);
+                return "保存中文名失败：" + ex.Message;
+            }
+            changed = true;
+            _log?.Invoke("character renamed by card import: " + characterId + " " + oldName + " -> " + newName);
+            return null;
+        }
+    }
+
     private static (int q, int r) IntoAxial(double x, double y, double hexR, double hexH, double shiftX, double shiftY)
     {
         var q = (x - shiftX) / (1.5 * hexR);
@@ -885,7 +923,7 @@ public sealed class CharacterStore
             foreach (var token in SplitRelationTokens(rawText ?? ""))
             {
                 var open = token.LastIndexOfAny(new[] { '（', '(' });
-                var close = open >= 0 ? (token[open] == '（' ? '）' : ')') : ' ';
+                var close = open >= 0 ? (token[open] == '（' ? '）' : ')') : '\0';
                 if (open <= 0 || token[token.Length - 1] != close)
                 {
                     warnings.Add("关系网条目格式不正确，已跳过：" + token);
