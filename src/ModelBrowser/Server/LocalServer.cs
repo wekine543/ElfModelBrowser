@@ -810,6 +810,57 @@ public sealed class LocalServer : IAsyncDisposable
                 return;
             }
 
+            // /api/characters/<id>/rarity — 修改人物卡稀有度（只允许 SSR / SR / R）
+            if (seg.Length == 4 && seg[1] == "characters" && seg[3] == "rarity")
+            {
+                if (method != "POST") { await MethodNotAllowedAsync(res); return; }
+                var characterId = Uri.UnescapeDataString(seg[2]);
+                if (!_characters.HasCharacter(characterId))
+                {
+                    await WriteJsonAsync(res, 404, new { error = "人物不存在" });
+                    return;
+                }
+                var body = await ReadBodyAsync(req);
+                string? rawRarity = null;
+                try
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("rarity", out var re) &&
+                        re.ValueKind == JsonValueKind.String)
+                        rawRarity = re.GetString();
+                }
+                catch (JsonException)
+                {
+                    await WriteJsonAsync(res, 400, new { error = "请求 JSON 格式错误" });
+                    return;
+                }
+                if (!CharacterCardStore.TryNormalizeRarity(rawRarity, out var rarity))
+                {
+                    await WriteJsonAsync(res, 400, new { error = "稀有度只能是 SSR、SR 或 R" });
+                    return;
+                }
+                var rarityOutcome = _cards.SetRarity(characterId, rarity);
+                if (!rarityOutcome.Ok)
+                {
+                    await WriteJsonAsync(res, rarityOutcome.NotFound ? 404 : 500,
+                        new { error = rarityOutcome.Error ?? "保存人物卡失败" });
+                    return;
+                }
+                ServerLog("CHAR rarity " + characterId + " " + rarityOutcome.PreviousRarity + " -> " + rarityOutcome.Rarity +
+                          " unchanged=" + rarityOutcome.Unchanged);
+                await WriteJsonAsync(res, 200, new
+                {
+                    ok = true,
+                    characterId,
+                    rarity = rarityOutcome.Rarity,
+                    previousRarity = rarityOutcome.PreviousRarity,
+                    unchanged = rarityOutcome.Unchanged,
+                    updatedAt = rarityOutcome.UpdatedAt,
+                });
+                return;
+            }
+
             // /api/config/lighting
             if (seg.Length >= 3 && seg[1] == "config" && seg[2] == "lighting")
             {

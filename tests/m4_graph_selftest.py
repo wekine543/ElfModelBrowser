@@ -200,6 +200,10 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
         ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": stub})
         ws.call("Page.reload", {"ignoreCache": True})
         wait_for(lambda: ws.ev("document.readyState === 'complete' && document.querySelectorAll('#libTabs button').length >= 3"), 20, "library tabs")
+        tabs_order = ws.ev("Array.prototype.map.call(document.querySelectorAll('#libTabs button'), function(b){return b.getAttribute('data-tab');})")
+        assert tabs_order == ["characters", "models", "motions", "poses"], tabs_order
+        assert ws.ev("document.querySelector('#libTabs button.on').getAttribute('data-tab')") == "characters", "程序启动默认应打开人物页签"
+        assert ws.ev("document.getElementById('libTitle').textContent") == "人物关系网", "启动标题应为人物关系网"
         wait_for(lambda: ws.ev("document.getElementById('tabCharCount').textContent === '191'"), 15, "graph loaded")
         assert ws.ev("window.chrome.webview._sent.some(function(m){return m && m.type === 'ready';})"), "bridge ready sent"
 
@@ -409,6 +413,14 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
         assert ws.ev("!document.body.classList.contains('characters-mode')")
         assert ws.ev("document.querySelector('#sourceFilter').offsetParent !== null")
         print("PASS  switching back to 模型 tab restores the existing card grid")
+
+        # 同一 WebView 会话内刷新仍恢复刚才停留的页签；只有新启动且无保存状态时才回落到人物
+        saved_ui = ws.ev("JSON.parse(sessionStorage.getItem('mb_lib_ui_v1') || 'null')")
+        assert saved_ui and saved_ui.get("tab") == "models", saved_ui
+        ws.call("Page.reload", {"ignoreCache": True})
+        wait_for(lambda: ws.ev("document.readyState === 'complete' && document.querySelector('#libTabs button.on') && document.querySelector('#libTabs button.on').getAttribute('data-tab') === 'models'"), 15, "saved session tab restored")
+        wait_for(lambda: ws.ev("document.querySelectorAll('#grid .card').length === 2 && !document.getElementById('grid').hidden"), 10, "model grid restored after reload")
+        print("PASS  same-session reload restores the saved 模型 tab; fresh launch still defaults to 人物")
 
     finally:
         if chrome is not None:

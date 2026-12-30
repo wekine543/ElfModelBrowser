@@ -23,7 +23,7 @@
         <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/>
         <path d="M16 16l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
       </svg>
-      <input id="search" type="search" placeholder="搜索模型名或源文件名…" autocomplete="off" spellcheck="false">
+  <input id="search" type="search" placeholder="搜索人物、称号、势力或小队…" autocomplete="off" spellcheck="false">
       <kbd>/</kbd>
       <div id="graphSearchResults" class="search-results" hidden></div>
     </label>
@@ -47,14 +47,14 @@
 <main class="page">
   <div class="lib-head">
     <div>
-      <h1 id="libTitle">模型库</h1>
-      <p id="libSub">正在读取模型库…</p>
+      <h1 id="libTitle">人物关系网</h1>
+      <p id="libSub">正在读取人物关系…</p>
     </div>
-    <div class="lib-tabs" id="libTabs" role="tablist" aria-label="模型库、动作库、POSE 库与人物库切换">
-      <button type="button" class="on" data-tab="models" role="tab" aria-selected="true">模型 <b id="tabModelCount">0</b></button>
+    <div class="lib-tabs" id="libTabs" role="tablist" aria-label="人物库、模型库、动作库与 POSE 库切换">
+      <button type="button" class="on" data-tab="characters" role="tab" aria-selected="true">人物 <b id="tabCharCount">0</b></button>
+      <button type="button" data-tab="models" role="tab" aria-selected="false">模型 <b id="tabModelCount">0</b></button>
       <button type="button" data-tab="motions" role="tab" aria-selected="false">动作 <b id="tabMotionCount">0</b></button>
       <button type="button" data-tab="poses" role="tab" aria-selected="false">POSE <b id="tabPoseCount">0</b></button>
-      <button type="button" data-tab="characters" role="tab" aria-selected="false">人物 <b id="tabCharCount">0</b></button>
     </div>
   </div>
   <section id="grid" class="cards" aria-live="polite"></section>

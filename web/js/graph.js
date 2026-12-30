@@ -60,6 +60,10 @@
     renameDraft: '',
     renameBusy: false,
     renameError: '',
+    rarityEditing: false,
+    rarityDraft: '',
+    rarityBusy: false,
+    rarityError: '',
     saveTimer: 0,
     bindRefreshTimer: 0
   };
@@ -385,6 +389,7 @@
         if (card && card.id) map[card.id] = card;
       });
       st.cards = map;
+      applyNodeRarities();
       st.cardsStamp = String((res && res.updatedAt) || '') + '#' + Object.keys(map).length;
       st.detailSig = '';
       if (st.active && st.selected) renderDetail();
@@ -418,17 +423,45 @@
     return '';
   }
 
+  var RARITY_OPTIONS = ['SSR', 'SR', 'R'];
+
   function cardRarity(raw) {
     raw = String(raw || '').trim();
-    var m = raw.match(/^(UR|SSR|SR|R|N)/i);
-    var tier = m ? m[1].toUpperCase() : 'R';
-    if (tier === 'N') tier = 'R';
+    var value = raw.toUpperCase();
+    var tier = 'r';
+    if (value.indexOf('SSR') >= 0) tier = 'ssr';
+    else if (value.indexOf('SR') >= 0) tier = 'sr';
+    var badge = tier.toUpperCase();
     return {
-      tier: tier.toLowerCase(),
-      badge: tier,
-      shortLabel: raw.replace(/[（(].*$/, '').trim() || tier,
-      full: raw || tier
+      tier: tier,
+      badge: badge,
+      shortLabel: badge,
+      full: raw || badge
     };
+  }
+
+  function setCardRarity(card, rarity) {
+    if (!card) return;
+    if (!Array.isArray(card.header)) card.header = [];
+    var field = null;
+    for (var i = 0; i < card.header.length; i++) {
+      if (card.header[i] && card.header[i].label === '稀有度') { field = card.header[i]; break; }
+    }
+    if (field) field.value = rarity;
+    else card.header.push({ label: '稀有度', value: rarity });
+  }
+
+  function applyNodeRarities() {
+    if (!st.nodeEls) return;
+    Object.keys(st.nodeEls).forEach(function (id) {
+      var el = st.nodeEls[id];
+      if (!el) return;
+      var card = cardById(id);
+      var rar = cardRarity(card ? cardHeaderValue(card, '稀有度') : 'R');
+      el.classList.remove('rar-r', 'rar-sr', 'rar-ssr');
+      el.classList.add('rar-' + rar.tier);
+      el.setAttribute('data-rarity', rar.badge);
+    });
   }
 
   function parseCardName(raw, fallbackEn, fallbackCn, fallbackTitle) {
@@ -794,6 +827,7 @@
       nodeFrag.appendChild(node);
     });
     nodesBox.appendChild(nodeFrag);
+    applyNodeRarities();
 
     // ---- 势力 / 小队标签 ----
     labelsBox.innerHTML = '';
@@ -1321,6 +1355,62 @@
     if (st.active && st.selected) renderDetail();
   }
 
+  // ------------------------------------------------------ rarity editing --
+
+  function cancelRarityEdit() {
+    if (st.rarityBusy) return;
+    st.rarityEditing = false;
+    st.rarityBusy = false;
+    st.rarityError = '';
+    st.rarityDraft = '';
+    if (st.active && st.selected) renderDetail();
+  }
+
+  function submitRarityEdit(c) {
+    if (st.rarityBusy) return;
+    var card = cardById(c.id);
+    if (!card) {
+      cfg.toast('人物卡不存在，无法修改稀有度');
+      return;
+    }
+    var rarity = String(st.rarityDraft || '').trim().toUpperCase();
+    if (RARITY_OPTIONS.indexOf(rarity) < 0) {
+      st.rarityError = '稀有度只能是 SSR、SR 或 R';
+      renderDetail();
+      return;
+    }
+    st.rarityBusy = true;
+    st.rarityError = '';
+    renderDetail();
+    cfg.api('/api/characters/' + encodeURIComponent(c.id) + '/rarity', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rarity: rarity })
+    }).then(function (res) {
+      var nextRarity = (res && res.rarity) || rarity;
+      setCardRarity(cardById(c.id) || card, nextRarity);
+      applyNodeRarities();
+      if (st.selected !== c.id) {
+        st.detailSig = '';
+        return;
+      }
+      st.rarityBusy = false;
+      st.rarityEditing = false;
+      st.rarityError = '';
+      st.rarityDraft = nextRarity;
+      renderDetail();
+      var who = '「' + (c.cnName || c.name) + '」';
+      cfg.toast(res && res.unchanged
+        ? who + '的稀有度已是 ' + nextRarity
+        : '已将' + who + '的稀有度设为 ' + nextRarity);
+    }).catch(function (e) {
+      if (st.selected !== c.id) return;
+      st.rarityBusy = false;
+      st.rarityError = (e && e.message) ? e.message : String(e);
+      renderDetail();
+    });
+  }
+
   // 先查旧名在人物卡里出现的段落，有关联时让用户勾选要替换的段落，再提交改名。
   function submitRenamePreview(c, currentCn) {
     if (st.renameBusy) return;
@@ -1495,6 +1585,10 @@
       st.detailCharId = '';
       st.detailSig = '';
       st.detailTab = 0;
+      st.rarityEditing = false;
+      st.rarityBusy = false;
+      st.rarityError = '';
+      st.rarityDraft = '';
       return;
     }
     var sameChar = st.detailCharId === c.id;
@@ -1505,6 +1599,10 @@
       st.renameDraft = '';
       st.renameBusy = false;
       st.renameError = '';
+      st.rarityEditing = false;
+      st.rarityDraft = '';
+      st.rarityBusy = false;
+      st.rarityError = '';
     }
     st.detailCharId = c.id;
     st.detailSig = detailSignature(c.id);
@@ -1523,9 +1621,9 @@
     var nm = card
       ? parseCardName(cardHeaderValue(card, '姓名/称号'), c.name || card.name, c.cnName || c.name || card.name, c.title || '')
       : { en: c.name || '', cn: c.cnName || c.name || '', title: c.title || '' };
-    var rar = card ? cardRarity(cardHeaderValue(card, '稀有度')) : null;
+    var rar = cardRarity(card ? cardHeaderValue(card, '稀有度') : 'R');
 
-    panel.className = 'graph-detail' + (rar ? ' rar-' + rar.tier : '');
+    panel.className = 'graph-detail rar-' + rar.tier;
 
     var h = '';
     h += '<button type="button" class="gd-close" id="gdClose" title="关闭并取消选中">×</button>';
@@ -1556,12 +1654,31 @@
         '</button></div>';
     }
 
+    var rarityHtml = '';
+    if (card && st.rarityEditing) {
+      rarityHtml = '<div class="gd-rar-edit">' +
+        '<select id="gdRaritySelect" class="gd-rar-select" aria-label="选择稀有度"' + (st.rarityBusy ? ' disabled' : '') + '>' +
+        RARITY_OPTIONS.map(function (value) {
+          return '<option value="' + value + '"' + (value === st.rarityDraft ? ' selected' : '') + '>' + value + '</option>';
+        }).join('') + '</select>' +
+        '<button type="button" class="gd-act gd-act-main" id="gdRaritySave"' + (st.rarityBusy ? ' disabled' : '') + '>' +
+        (st.rarityBusy ? '保存中…' : '保存') + '</button>' +
+        '<button type="button" class="gd-act" id="gdRarityCancel"' + (st.rarityBusy ? ' disabled' : '') + '>取消</button>' +
+        '</div>' +
+        (st.rarityError ? '<div class="gd-rarity-err" id="gdRarityErr">' + esc(st.rarityError) + '</div>' : '');
+    } else if (card) {
+      rarityHtml = '<div class="gd-rar-row">' +
+        '<button type="button" class="gd-rar-pill" id="gdRarityOpen" title="修改稀有度（SSR / SR / R）" aria-label="修改稀有度">' +
+        '<span>' + esc(rar.badge) + '</span>' +
+        '<svg class="gd-rar-pen" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path fill="currentColor" d="M11.7 1.5a1.5 1.5 0 0 1 2.1 2.1l-.9.9-2.1-2.1.9-.9zM9.8 3.4 2.3 10.9 1.5 14l3.1-.8 7.5-7.5-2.3-2.3z"/></svg>' +
+        '</button><span class="gd-rar-text">修改稀有度</span></div>';
+    }
+
     h += '<div class="gd-hero">' + avatarBox(c, 'gd-avatar') +
       '<div class="gd-names">' + nameHtml +
       (nm.en && nm.en !== nm.cn ? '<div class="gd-en">' + esc(nm.en) + '</div>' : '') +
       (nm.title ? '<div class="gd-title">“' + esc(nm.title) + '”</div>' : '') +
-      (rar ? '<div class="gd-rar-row" title="稀有度：' + esc(rar.full) + '"><span class="gd-rar-pill">' + esc(rar.badge) + '</span>' +
-        (rar.shortLabel && rar.shortLabel !== rar.badge ? '<span class="gd-rar-text">' + esc(rar.shortLabel) + '</span>' : '') + '</div>' : '') +
+      rarityHtml +
       '</div></div>';
 
     h += '<div class="gd-chips">' +
@@ -1672,6 +1789,36 @@
     if (renameSave) renameSave.addEventListener('click', function () { submitRenamePreview(c, nm.cn); });
     var renameCancel = panel.querySelector('#gdRenameCancel');
     if (renameCancel) renameCancel.addEventListener('click', cancelRenameEdit);
+    var rarityOpen = panel.querySelector('#gdRarityOpen');
+    if (rarityOpen) {
+      rarityOpen.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (st.rarityBusy) return;
+        st.rarityEditing = true;
+        st.rarityDraft = rar.badge;
+        st.rarityError = '';
+        renderDetail();
+        var rareSel = $('gdRaritySelect');
+        if (rareSel) rareSel.focus();
+      });
+    }
+    var raritySelect = panel.querySelector('#gdRaritySelect');
+    if (raritySelect) {
+      raritySelect.addEventListener('change', function () {
+        st.rarityDraft = raritySelect.value;
+        st.rarityError = '';
+        var rareErr = panel.querySelector('#gdRarityErr');
+        if (rareErr) rareErr.hidden = true;
+      });
+      raritySelect.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); submitRarityEdit(c); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); cancelRarityEdit(); }
+      });
+    }
+    var raritySave = panel.querySelector('#gdRaritySave');
+    if (raritySave) raritySave.addEventListener('click', function () { submitRarityEdit(c); });
+    var rarityCancel = panel.querySelector('#gdRarityCancel');
+    if (rarityCancel) rarityCancel.addEventListener('click', cancelRarityEdit);
     var openBtn = panel.querySelector('#gdOpenModel');
     if (openBtn) openBtn.addEventListener('click', function () { openModelViewer(c); });
     var changeBtn = panel.querySelector('#gdChangeBind');

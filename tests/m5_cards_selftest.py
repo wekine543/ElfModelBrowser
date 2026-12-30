@@ -98,6 +98,33 @@ def main():
             assert not re.search(r"[（(]\s*\d+\s*人\s*[）)]\s*$", team), (c["id"], team)
         print("PASS  cards dataset: 191 cards, 3 sections, squad names without headcount")
 
+        # 稀有度编辑 API：只允许 SSR / SR / R，大小写不敏感，写入人物卡并持久化
+        st, _ = http_json("/api/characters/ARC-10-001/rarity", "POST", {"rarity": "SSR"}, token_ok=False)
+        assert st == 401, "rarity API must require token"
+        for bad in ["UR", "SSR+", "", None, 3]:
+            st, res = http_json("/api/characters/ARC-10-001/rarity", "POST", {"rarity": bad})
+            assert st == 400 and "SSR" in res.get("error", ""), (bad, st, res)
+        st, res = http_json("/api/characters/NOBODY/rarity", "POST", {"rarity": "SSR"})
+        assert st == 404, (st, res)
+        st, res = http_json("/api/characters/ARC-10-001/rarity", "POST", {"rarity": "sr"})
+        assert st == 200 and res["rarity"] == "SR" and res["previousRarity"] == "R" and not res["unchanged"], (st, res)
+        card_a = next(c for c in http_json("/api/cards")[1]["cards"] if c["id"] == "ARC-10-001")
+        assert next(f["value"] for f in card_a["header"] if f["label"] == "稀有度") == "SR", card_a["header"]
+        st, res = http_json("/api/characters/ARC-10-001/rarity", "POST", {"rarity": "SR"})
+        assert st == 200 and res["unchanged"] and res["rarity"] == "SR", (st, res)
+        with open(os.path.join(data_dir, "characters", "cards.json"), encoding="utf-8") as f:
+            saved_rarity = json.load(f)
+        assert next(f["value"] for f in next(c for c in saved_rarity["cards"] if c["id"] == "ARC-10-001")["header"] if f["label"] == "稀有度") == "SR"
+        # 旧人物卡「UR / SSR（最高规格）」按 SSR 显示，保存时规范化为 SSR
+        st, res = http_json("/api/characters/ARC-01-030/rarity", "POST", {"rarity": "SSR"})
+        assert st == 200 and res["previousRarity"] == "SSR" and res["rarity"] == "SSR" and not res["unchanged"], (st, res)
+        saved_legacy = http_json("/api/cards")[1]["cards"]
+        legacy = next(c for c in saved_legacy if c["id"] == "ARC-01-030")
+        assert next(f["value"] for f in legacy["header"] if f["label"] == "稀有度") == "SSR", legacy["header"]
+        st, res = http_json("/api/characters/ARC-10-001/rarity", "POST", {"rarity": "R"})
+        assert st == 200 and res["rarity"] == "R" and not res["unchanged"], (st, res)
+        print("PASS  rarity API accepts only SSR/SR/R, normalizes legacy UR/SSR, rejects invalid input and persists to cards.json")
+
         # Markdown 导出并原样回导
         st, md = http_json("/api/cards/export?format=md")
         assert st == 200 and md["count"] == 191 and md["filename"].endswith(".md"), (st, md.get("filename"))
@@ -309,6 +336,95 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
         assert info["overlayGone"], "no secondary card window"
         assert ws.ev("window.__errs.length") == 0, ws.ev("window.__errs")
         shot("m5-detail-card.png")
+
+        # 关系网人物框按稀有度着色：SSR 金 / SR 紫 / R 蓝；人物卡内可编辑
+        rar_node = ws.ev("""({
+          rar: document.querySelector('.g-node[data-id="ARC-10-001"]').getAttribute('data-rarity'),
+          cls: document.querySelector('.g-node[data-id="ARC-10-001"]').className,
+          border: getComputedStyle(document.querySelector('.g-node[data-id="ARC-10-001"] .g-node-card')).borderTopColor,
+          width: getComputedStyle(document.querySelector('.g-node[data-id="ARC-10-001"] .g-node-card')).borderTopWidth,
+          edit: !!document.getElementById('gdRarityOpen'),
+          hint: document.querySelector('#graphDetail .gd-rar-text') ? document.querySelector('#graphDetail .gd-rar-text').textContent : ''
+        })""")
+        assert rar_node["rar"] == "R" and "rar-r" in rar_node["cls"], rar_node
+        assert rar_node["border"] == "rgb(106, 167, 255)" and rar_node["width"] == "3px", rar_node
+        assert rar_node["edit"] and rar_node["hint"] == "修改稀有度", rar_node
+        palette = ws.ev("""(function(){
+          var map = {};
+          Array.prototype.forEach.call(document.querySelectorAll('.g-node'), function(n){
+            var r = n.getAttribute('data-rarity');
+            var col = getComputedStyle(n.querySelector('.g-node-card')).borderTopColor;
+            if (!map[r]) map[r] = { color: col, count: 0 };
+            map[r].count++;
+          });
+          return map;
+        })()""")
+        assert set(palette.keys()) == {"SSR", "SR", "R"}, palette
+        assert palette["SSR"]["color"] == "rgb(255, 179, 71)" and palette["SSR"]["count"] == 86, palette
+        assert palette["SR"]["color"] == "rgb(181, 140, 255)" and palette["SR"]["count"] == 83, palette
+        assert palette["R"]["color"] == "rgb(106, 167, 255)" and palette["R"]["count"] == 22, palette
+
+        ws.ev("document.getElementById('gdRarityOpen').click(); true")
+        wait_for(lambda: ws.ev("!!document.getElementById('gdRaritySelect')"), 5, "rarity selector shown")
+        opts = ws.ev("Array.prototype.map.call(document.getElementById('gdRaritySelect').options, function(o){return o.value;})")
+        assert opts == ["SSR", "SR", "R"], opts
+        assert ws.ev("document.getElementById('gdRaritySelect').value") == "R"
+        ws.ev("""(function(){
+          var s = document.getElementById('gdRaritySelect');
+          s.value = 'SSR';
+          s.dispatchEvent(new Event('change', {bubbles: true}));
+          return true;
+        })()""")
+        shot("m5-rarity-edit.png")
+        ws.ev("document.getElementById('gdRaritySave').click(); true")
+        wait_for(lambda: ws.ev("!document.getElementById('gdRaritySelect') && document.querySelector('#gdRarityOpen span').textContent === 'SSR'"), 10, "rarity saved as SSR")
+        wait_for(lambda: "已将「阿埃莉亚」的稀有度设为 SSR" in ws.ev("document.getElementById('toast').textContent"), 5, "rarity toast")
+        rar_ssr = ws.ev("""({
+          rar: document.querySelector('.g-node[data-id="ARC-10-001"]').getAttribute('data-rarity'),
+          cls: document.querySelector('.g-node[data-id="ARC-10-001"]').className,
+          border: getComputedStyle(document.querySelector('.g-node[data-id="ARC-10-001"] .g-node-card')).borderTopColor,
+          panelCls: document.getElementById('graphDetail').className,
+          pill: document.querySelector('#gdRarityOpen span').textContent
+        })""")
+        assert rar_ssr["rar"] == "SSR" and "rar-ssr" in rar_ssr["cls"] and "rar-r" not in rar_ssr["cls"].split(), rar_ssr
+        assert rar_ssr["border"] == "rgb(255, 179, 71)" and "rar-ssr" in rar_ssr["panelCls"] and rar_ssr["pill"] == "SSR", rar_ssr
+        card_a = next(c for c in http_json("/api/cards")[1]["cards"] if c["id"] == "ARC-10-001")
+        assert next(f["value"] for f in card_a["header"] if f["label"] == "稀有度") == "SSR", card_a["header"]
+        with open(os.path.join(data_dir, "characters", "cards.json"), encoding="utf-8") as f:
+            saved_rarity = json.load(f)
+        assert next(f["value"] for f in next(c for c in saved_rarity["cards"] if c["id"] == "ARC-10-001")["header"] if f["label"] == "稀有度") == "SSR"
+
+        # 取消编辑不会保存，也不会改变人物框颜色；再次编辑为 R 后恢复蓝色边框
+        ws.ev("document.getElementById('gdRarityOpen').click(); true")
+        wait_for(lambda: ws.ev("!!document.getElementById('gdRaritySelect')"), 5, "rarity selector reopened")
+        ws.ev("""(function(){
+          var s = document.getElementById('gdRaritySelect');
+          s.value = 'SR';
+          s.dispatchEvent(new Event('change', {bubbles: true}));
+          document.getElementById('gdRarityCancel').click();
+          return true;
+        })()""")
+        wait_for(lambda: ws.ev("!document.getElementById('gdRaritySelect')"), 5, "rarity edit cancelled")
+        assert ws.ev("document.querySelector('#gdRarityOpen span').textContent") == "SSR"
+        assert ws.ev("document.querySelector('.g-node[data-id=\"ARC-10-001\"]').getAttribute('data-rarity')") == "SSR"
+        cancelled_card = next(c for c in http_json("/api/cards")[1]["cards"] if c["id"] == "ARC-10-001")
+        assert next(f["value"] for f in cancelled_card["header"] if f["label"] == "稀有度") == "SSR"
+        ws.ev("document.getElementById('gdRarityOpen').click(); true")
+        wait_for(lambda: ws.ev("!!document.getElementById('gdRaritySelect')"), 5, "rarity selector reopened for R")
+        ws.ev("""(function(){
+          var s = document.getElementById('gdRaritySelect');
+          s.value = 'R';
+          s.dispatchEvent(new Event('change', {bubbles: true}));
+          document.getElementById('gdRaritySave').click();
+          return true;
+        })()""")
+        wait_for(lambda: ws.ev("!document.getElementById('gdRaritySelect') && document.querySelector('#gdRarityOpen span').textContent === 'R'"), 10, "rarity restored to R")
+        assert ws.ev("document.querySelector('.g-node[data-id=\"ARC-10-001\"]').getAttribute('data-rarity')") == "R"
+        assert ws.ev("document.querySelector('.g-node[data-id=\"ARC-10-001\"]').className.indexOf('rar-r') >= 0")
+        assert ws.ev("getComputedStyle(document.querySelector('.g-node[data-id=\"ARC-10-001\"] .g-node-card')).borderTopColor") == "rgb(106, 167, 255)"
+        assert next(f["value"] for f in next(c for c in http_json("/api/cards")[1]["cards"] if c["id"] == "ARC-10-001")["header"] if f["label"] == "稀有度") == "R"
+        assert ws.ev("window.__errs.length") == 0, ws.ev("window.__errs")
+        print("PASS  graph borders are SSR gold / SR purple / R blue; sidebar rarity editor offers SSR/SR/R, saves, cancels and syncs node + card")
 
         # 侧边栏上滚滚轮只滚动面板内容，不缩放关系图
         time.sleep(0.6)  # 等选中人物的聚焦动画结束

@@ -13,7 +13,7 @@
   }
 
   var UI_KEY = 'mb_lib_ui_v1';
-  var ui = { q: '', sort: 'imported', source: 'all', tab: 'models' };
+  var ui = { q: '', sort: 'imported', source: 'all', tab: 'characters' };
   var pendingScroll = 0;
   try {
     var saved = JSON.parse(sessionStorage.getItem(UI_KEY) || 'null');
@@ -22,7 +22,7 @@
       ui.sort = saved.sort === 'name' || saved.sort === 'size' ? saved.sort : 'imported';
       ui.source = saved.source === 'glb' || saved.source === 'p2c' ? saved.source : 'all';
       ui.tab = saved.tab === 'motions' ? 'motions'
-        : (saved.tab === 'poses' ? 'poses' : (saved.tab === 'characters' ? 'characters' : 'models'));
+        : (saved.tab === 'poses' ? 'poses' : (saved.tab === 'models' ? 'models' : 'characters'));
       pendingScroll = typeof saved.scroll === 'number' ? saved.scroll : 0;
     }
   } catch (e) { /* storage blocked */ }

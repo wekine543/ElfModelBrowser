@@ -59,6 +59,18 @@ public sealed class CardRenameOutcome
     public int CardsChanged { get; set; }
 }
 
+public sealed class CardRarityOutcome
+{
+    public bool Ok { get; set; } = true;
+    public bool NotFound { get; set; }
+    public string? Error { get; set; }
+    public string CharacterId { get; set; } = "";
+    public string PreviousRarity { get; set; } = "R";
+    public string Rarity { get; set; } = "R";
+    public bool Unchanged { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
 public sealed class CardImportResult
 {
     public int Updated { get; set; }
@@ -175,6 +187,99 @@ public sealed class CharacterCardStore
     public CharacterCard? GetCard(string id)
     {
         lock (_gate) return _byId.TryGetValue(id, out var c) ? Clone(c) : null;
+    }
+
+    // ------------------------------------------------------------ rarity ---
+
+    /// <summary>人物卡编辑只允许 SSR、SR、R 三档。</summary>
+    public static bool TryNormalizeRarity(string? raw, out string rarity)
+    {
+        var value = (raw ?? "").Trim().ToUpperInvariant();
+        if (value == "SSR" || value == "SR" || value == "R")
+        {
+            rarity = value;
+            return true;
+        }
+        rarity = "";
+        return false;
+    }
+
+    /// <summary>
+    /// 旧人物卡中存在「UR / SSR（最高规格）」等历史写法；关系网与编辑框只使用
+    /// SSR / SR / R 三档，旧写法按其中包含的最高允许档位显示（UR/SSR → SSR）。
+    /// 用户真正保存时再规范化字段。
+    /// </summary>
+    public static string EffectiveRarity(string? raw)
+    {
+        if (TryNormalizeRarity(raw, out var rarity)) return rarity;
+        var value = (raw ?? "").Trim().ToUpperInvariant();
+        if (value.Length == 0) return "R";
+        if (value.Contains("SSR", StringComparison.Ordinal)) return "SSR";
+        if (value.Contains("SR", StringComparison.Ordinal)) return "SR";
+        return "R";
+    }
+
+    public CardRarityOutcome SetRarity(string characterId, string? rawRarity)
+    {
+        var outcome = new CardRarityOutcome { CharacterId = characterId };
+        if (!TryNormalizeRarity(rawRarity, out var rarity))
+        {
+            outcome.Ok = false;
+            outcome.Error = "稀有度只能是 SSR、SR 或 R";
+            return outcome;
+        }
+        lock (_gate)
+        {
+            var idx = _cards.FindIndex(c => c.Id == characterId);
+            if (idx < 0)
+            {
+                outcome.Ok = false;
+                outcome.NotFound = true;
+                outcome.Error = "人物卡不存在";
+                return outcome;
+            }
+            var cards = _cards.Select(Clone).ToList();
+            var target = cards[idx];
+            var field = target.Header.FirstOrDefault(f => f.Label == "稀有度");
+            outcome.PreviousRarity = EffectiveRarity(field?.Value);
+            outcome.Rarity = rarity;
+            outcome.UpdatedAt = _updatedAt;
+            if (field != null && field.Value == rarity)
+            {
+                outcome.Unchanged = true;
+                return outcome;
+            }
+            if (field == null)
+                target.Header.Add(new CardField { Label = "稀有度", Value = rarity });
+            else
+                field.Value = rarity;
+
+            var updatedAt = DateTimeOffset.Now;
+            var payload = new CharacterCardDataset
+            {
+                Version = 1,
+                UpdatedAt = updatedAt,
+                Cards = cards.Select(Clone).ToList(),
+            };
+            try
+            {
+                AtomicFile.WriteJson(_persistPath, payload);
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke("character card rarity save failed: " + ex.Message);
+                outcome.Ok = false;
+                outcome.Error = "保存人物卡失败：" + ex.Message;
+                return outcome;
+            }
+            _cards = cards.OrderBy(c => c.Order).ToList();
+            _byId = _cards.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
+            _updatedAt = updatedAt;
+            outcome.UpdatedAt = updatedAt;
+            _log?.Invoke("character card rarity changed: " + characterId + " " +
+                         outcome.PreviousRarity + " -> " + rarity);
+            return outcome;
+        }
     }
 
     // ------------------------------------------------------------- rename --

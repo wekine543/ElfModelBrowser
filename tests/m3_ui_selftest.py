@@ -106,7 +106,9 @@ window.chrome.webview = {
 """
         ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": stub})
         ws.call("Page.reload", {"ignoreCache": True})
-        wait_for(lambda: ws.ev("document.readyState === 'complete' && !document.getElementById('empty').hidden && !!(window.chrome && window.chrome.webview && window.chrome.webview._listeners && window.chrome.webview._listeners.length)"), 20, "library page ready")
+        wait_for(lambda: ws.ev("document.readyState === 'complete' && document.querySelectorAll('#libTabs button').length >= 4 && !!(window.chrome && window.chrome.webview && window.chrome.webview._listeners && window.chrome.webview._listeners.length)"), 20, "library page ready")
+        ws.ev("document.querySelector('#libTabs button[data-tab=\"models\"]').click(); true")
+        wait_for(lambda: ws.ev("!document.getElementById('empty').hidden"), 10, "empty model library shown")
         print("PASS  library page loaded with bridge stub")
 
         def emit_paths(paths):
