@@ -1154,8 +1154,8 @@ def _bgra_to_rgba(rgba):
 
 
 class BundleTextureStore(glbmod.GlbStore):
-    def __init__(self, textures, flip, max_tex=0, keep_tex=None, tex_caps=None):
-        super().__init__('', flip, max_tex, keep_tex, tex_caps)
+    def __init__(self, textures, flip, max_tex=0, keep_tex=None):
+        super().__init__('', flip, max_tex, keep_tex)
         self.textures = textures
         self._decoded = {}
         self._t2d = _load_texture_decoder()

@@ -936,7 +936,7 @@ def usage():
     print('  --hair-points N     GLB 每根发丝沿长度的采样点数（默认 48；低于引导点数时会降采样，显折线）')
     print('  --hair-chains N     每套头发最多合成骨链数（默认 48，越大相邻发束越独立）')
     print('  --hair-bones N      每条合成骨链的骨骼段数（默认 12，越大弯曲越细腻）')
-    print('  --max-tex N         GLB 皮肤贴图最大边长（像素，默认不缩小；如 2048：Torso/Neck/Face 保留原图，其他皮肤缩到 2K，非皮肤缩到 1K）')
+    print('  --max-tex N         非皮肤贴图最大边长（像素，默认 0=不压缩；皮肤贴图始终保留原图）')
     print('  --lod-tex N         预览 LOD 贴图长边（像素，默认 720；同时输出 <名称>_lod.glb，0 = 不输出）')
     print('  --no-smooth         关闭模型轮廓平滑（默认对皮肤/衣物做 Phong 细分，减少低模折线）')
     print('  --view-max-mb N      GLB 不超过该大小( MB )时内嵌进网页查看器（默认 96）')
@@ -1130,7 +1130,8 @@ def main(argv):
         hw_mm = hair_width if hair_width else 0.45
         return bundlemod.run_cli_bundle(
             p2c, out_dir, safe_base, progress_on,
-            mirror=mirror, tex_flip=tex_flip, max_tex_size=max_tex,
+            mirror=mirror, tex_flip=tex_flip,
+            max_tex_size=max_tex,
             smooth_edges=smooth_edges, hair_width_mm=hw_mm, log=log,
             hair_density=hair_density, hair_points=hair_points,
             hair_chains=hair_chains, hair_bones=hair_bones,

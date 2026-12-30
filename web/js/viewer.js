@@ -6,6 +6,10 @@
   // Embedded read-only card used by the character graph: hide editing
   // controls while keeping state/motion/POSE viewing.
   var isEmbed = params.get('embed') === '1';
+  // Interactive viewers leave room for HUD/panels and manual camera work;
+  // 720x900 thumbnails fill their 4:5 card more tightly with a safe margin.
+  var VIEW_FIT_MARGIN = 1.16;
+  var THUMB_FIT_MARGIN = 1.08;
   var thumbProfile = isThumb ? { startMs: Math.round(performance.now()), marks: {} } : null;
   function thumbMark(name) {
     if (thumbProfile) thumbProfile.marks[name] = Math.round(performance.now() - thumbProfile.startMs);
@@ -101,8 +105,8 @@
     var dy = (size.y * 0.5) / tanH;
     var dxThumb = (size.x * 0.5) / tanH / aThumb;
     var dxView = (size.x * 0.5) / tanH / aView;
-    var dThumb = Math.max(dy, dxThumb * 1.16) * 1.16;
-    var dView = Math.max(dy, dxView * 1.16) * 1.16;
+    var dThumb = Math.max(dy, dxThumb * THUMB_FIT_MARGIN) * THUMB_FIT_MARGIN;
+    var dView = Math.max(dy, dxView * VIEW_FIT_MARGIN) * VIEW_FIT_MARGIN;
     return (dThumb > 0 && dView > 0) ? dThumb / dView : 1;
   }
   function revealVeil() {
@@ -433,6 +437,10 @@
   var animAction = null;
   var animClipIndex = -1;
   var animPlaying = false;
+  var animSeeking = false;
+  var animPointerSeeking = false;
+  var animSeekHoldTimer = 0;
+  var animProgressPaintAt = 0;
   var rigState = null;
   var elbowState = null;
   var twistState = null;
@@ -2615,6 +2623,10 @@
     animLabels = [];
     animClipIndex = -1;
     animPlaying = false;
+    animSeeking = false;
+    animPointerSeeking = false;
+    if (animSeekHoldTimer) { clearTimeout(animSeekHoldTimer); animSeekHoldTimer = 0; }
+    animProgressPaintAt = 0;
     rigState = null;
     elbowState = null;
     twistState = null;
@@ -2649,6 +2661,122 @@
     if (poseCap) { poseCap.disabled = true; poseCap.textContent = '截取姿态'; }
     var poseDef = $('abPoseDefault');
     if (poseDef) { poseDef.disabled = true; poseDef.classList.remove('on'); poseDef.textContent = '设为初始'; }
+    syncAnimProgress(true);
+  }
+
+  function currentAnimDuration() {
+    var clip = (animClips && animClipIndex >= 0 && animClipIndex < animClips.length)
+      ? animClips[animClipIndex] : null;
+    var dur = clip && isFinite(clip.duration) ? Number(clip.duration) : 0;
+    return dur > 0 ? dur : 0;
+  }
+
+  function formatAnimTime(sec) {
+    if (!isFinite(sec) || sec < 0) sec = 0;
+    var tenths = Math.floor(sec * 10 + 1e-6);
+    var minutes = Math.floor(tenths / 600);
+    var rest = tenths - minutes * 600;
+    var seconds = Math.floor(rest / 10);
+    return minutes + ':' + (seconds < 10 ? '0' : '') + seconds + '.' + (rest % 10);
+  }
+
+  function syncAnimProgress(force) {
+    var wrap = $('abTimeWrap');
+    if (!wrap) return;
+    var dur = currentAnimDuration();
+    var hasAction = !!(animAction && dur > 0);
+    if (wrap.hidden !== !hasAction) wrap.hidden = !hasAction;
+    if (!hasAction) return;
+    var slider = $('abTime');
+    if (!slider) return;
+    var nowMs = performance.now();
+    if (!force) {
+      if (animSeeking) return;
+      if (nowMs - animProgressPaintAt < 90) return;
+    }
+    animProgressPaintAt = nowMs;
+    var curEl = $('abTimeCur');
+    var totalEl = $('abTimeTotal');
+    var totalText = formatAnimTime(dur);
+    if (totalEl && totalEl.textContent !== totalText) totalEl.textContent = totalText;
+    var maxText = String(dur);
+    if (slider.max !== maxText) slider.max = maxText;
+    slider.disabled = false;
+    var t = Number(animAction.time);
+    if (!isFinite(t)) t = 0;
+    if (t < 0) t = 0;
+    if (t > dur) t = dur;
+    if (!animSeeking) slider.value = String(t);
+    var curText = formatAnimTime(t);
+    if (curEl && curEl.textContent !== curText) curEl.textContent = curText;
+    slider.setAttribute('aria-valuetext', curText + ' / ' + totalText);
+  }
+
+  function seekAnimTo(t) {
+    if (!animAction) return;
+    var dur = currentAnimDuration();
+    if (!(dur > 0)) return;
+    t = Number(t);
+    if (!isFinite(t)) return;
+    t = Math.max(0, Math.min(dur, t));
+    // LoopRepeat maps exactly duration back to 0; keep the final frame visible while seeking.
+    if (t >= dur) t = Math.max(0, dur - 0.0001);
+    animAction.time = t;
+    if (animMixer) animMixer.update(0);
+    // Keep the optional looping BGM roughly aligned with the scrubbed motion.
+    if (bgmAudio && bgmUrl) {
+      var ad = bgmAudio.duration;
+      if (isFinite(ad) && ad > 0) {
+        try { bgmAudio.currentTime = t % ad; } catch (e) { /* ignore */ }
+      }
+    }
+    syncAnimProgress(true);
+  }
+
+  function bindAnimProgressUi() {
+    var slider = $('abTime');
+    if (!slider) return;
+    function releasePointerSeek() {
+      if (!animPointerSeeking) return;
+      animPointerSeeking = false;
+      animSeeking = false;
+      if (animSeekHoldTimer) { clearTimeout(animSeekHoldTimer); animSeekHoldTimer = 0; }
+      syncAnimProgress(true);
+    }
+    slider.addEventListener('pointerdown', function () {
+      animPointerSeeking = true;
+      animSeeking = true;
+      if (animSeekHoldTimer) { clearTimeout(animSeekHoldTimer); animSeekHoldTimer = 0; }
+    });
+    slider.addEventListener('input', function () {
+      animSeeking = true;
+      seekAnimTo(parseFloat(slider.value));
+      if (animSeekHoldTimer) { clearTimeout(animSeekHoldTimer); animSeekHoldTimer = 0; }
+      if (!animPointerSeeking) {
+        // Keyboard steps do not always emit change; release the hold shortly after the last step.
+        animSeekHoldTimer = setTimeout(function () {
+          animSeekHoldTimer = 0;
+          animSeeking = false;
+          syncAnimProgress(true);
+        }, 220);
+      }
+    });
+    slider.addEventListener('change', function () {
+      if (animPointerSeeking) return;
+      if (animSeekHoldTimer) { clearTimeout(animSeekHoldTimer); animSeekHoldTimer = 0; }
+      animSeeking = false;
+      seekAnimTo(parseFloat(slider.value));
+      syncAnimProgress(true);
+    });
+    slider.addEventListener('dblclick', function () {
+      animSeeking = true;
+      seekAnimTo(0);
+      animSeeking = false;
+      syncAnimProgress(true);
+    });
+    window.addEventListener('pointerup', releasePointerSeek);
+    window.addEventListener('pointercancel', releasePointerSeek);
+    window.addEventListener('blur', releasePointerSeek);
   }
 
   function updateAnimBar() {
@@ -2658,6 +2786,7 @@
     }
     var play = $('abPlay');
     if (play) play.textContent = animPlaying ? '暂停' : '播放';
+    syncAnimProgress(true);
   }
 
   function updateAnimBarVisibility() {
@@ -3262,7 +3391,7 @@
     var aspect = W / H;
     var distY = (size.y * 0.5) / Math.tan(vfov / 2);
     var distX = (size.x * 0.5) / Math.tan(vfov / 2) / aspect;
-    var dist = Math.max(distY, distX * 1.16) * 1.16;
+    var dist = Math.max(distY, distX * THUMB_FIT_MARGIN) * THUMB_FIT_MARGIN;
     if (!isFinite(dist) || dist <= 0) dist = radius * 3 + 0.1;
     var yaw = 15 * Math.PI / 180, pitch = 4 * Math.PI / 180;
     var dir = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).normalize();
@@ -3638,6 +3767,7 @@
     }
   }
   if ($('abPlay')) $('abPlay').addEventListener('click', toggleAnimPlay);
+  bindAnimProgressUi();
   if ($('abPoseCapture')) $('abPoseCapture').addEventListener('click', captureCurrentPose);
   if ($('abPoseDefault')) $('abPoseDefault').addEventListener('click', onPoseDefaultClick);
 
@@ -5451,7 +5581,8 @@
     var aspect = window.innerWidth / Math.max(1, window.innerHeight);
     var distY = (size.y * 0.5) / Math.tan(vfov / 2);
     var distX = (size.x * 0.5) / Math.tan(vfov / 2) / aspect;
-    var dist = Math.max(distY, distX * 1.16) * 1.16;
+    var fitMargin = isThumb ? THUMB_FIT_MARGIN : VIEW_FIT_MARGIN;
+    var dist = Math.max(distY, distX * fitMargin) * fitMargin;
     if (!isFinite(dist) || dist <= 0) dist = radius * 3 + 0.1;
 
     // Same framing as the P2cConverter viewer / thumbnails: slight 3/4 front view.
@@ -5487,7 +5618,17 @@
     if (!isThumb && fromLod) startLodUpgrade(gltf);
   }
 
-  var loader = new THREE.GLTFLoader();
+  // Model textures are content-addressed and served from the shared store.
+  // The session token stays out of the GLB files and is attached to local
+  // texture requests here, so the same model files stay reusable across runs.
+  var textureManager = new THREE.LoadingManager();
+  textureManager.setURLModifier(function (url) {
+    if (url.indexOf('/file/textures/') >= 0 && !/[?&]t=/.test(url)) {
+      return url + (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + encodeURIComponent(token);
+    }
+    return url;
+  });
+  var loader = new THREE.GLTFLoader(textureManager);
   var modelFetchPromise = null;
   var lodModelPending = false;
   var lodUpgrade = null;
@@ -5637,6 +5778,26 @@
     return byIndex;
   }
 
+  function textureMimeFromUri(uri) {
+    var clean = String(uri || '').split(/[?#]/)[0].toLowerCase();
+    if (/\.jpg$|\.jpeg$/.test(clean)) return 'image/jpeg';
+    if (/\.webp$/.test(clean)) return 'image/webp';
+    return 'image/png';
+  }
+
+  function resolveFullTextureUri(uri) {
+    try {
+      var base = location.origin + '/api/models/' + encodeURIComponent(modelId) + '/file/model.glb';
+      var abs = new URL(uri, base);
+      if (abs.origin === location.origin && abs.pathname.indexOf('/api/') === 0 && !abs.searchParams.has('t')) {
+        abs.searchParams.set('t', token);
+      }
+      return abs.href;
+    } catch (e) {
+      return uri;
+    }
+  }
+
   function parseGlbImageTable(buf) {
     var dv = new DataView(buf);
     if (buf.byteLength < 20 || dv.getUint32(0, true) !== 0x46546C67) throw new Error('不是有效的 GLB');
@@ -5644,11 +5805,20 @@
     if (dv.getUint32(16, true) !== 0x4E4F534A) throw new Error('GLB 缺少 JSON 块');
     var json = JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(buf, 20, jsonLen)));
     var binHeader = 20 + jsonLen;
-    var binLen = dv.getUint32(binHeader, true);
-    if (dv.getUint32(binHeader + 4, true) !== 0x004E4942) throw new Error('GLB 缺少 BIN 块');
+    var hasBin = binHeader + 8 <= buf.byteLength && dv.getUint32(binHeader + 4, true) === 0x004E4942;
+    var binLen = hasBin ? dv.getUint32(binHeader, true) : 0;
     var binStart = binHeader + 8;
     var images = (json.images || []).map(function (im) {
-      if (!im || im.bufferView == null) return null;
+      if (!im) return null;
+      if (im.uri != null) {
+        return {
+          mime: im.mimeType || textureMimeFromUri(im.uri),
+          size: 0,
+          bytes: null,
+          uri: resolveFullTextureUri(im.uri)
+        };
+      }
+      if (im.bufferView == null || !hasBin) return null;
       var bv = json.bufferViews && json.bufferViews[im.bufferView];
       if (!bv) return null;
       var off = binStart + (bv.byteOffset || 0);
@@ -5711,10 +5881,12 @@
         var texDef = textures[+key];
         if (!texDef || texDef.source == null) continue;
         var img = parsed.images[texDef.source];
-        if (!img || !img.bytes) continue;
+        if (!img || (!img.bytes && !img.uri)) continue;
         var group = bySource[texDef.source];
         if (!group) {
-          group = bySource[texDef.source] = { src: texDef.source, mime: img.mime, size: img.size, bytes: img.bytes, textures: [] };
+          group = bySource[texDef.source] = {
+            src: texDef.source, mime: img.mime, size: img.size, bytes: img.bytes, uri: img.uri || '', textures: []
+          };
         }
         var list = state.texByIndex[key];
         for (var t = 0; t < list.length; t++) {
@@ -5736,23 +5908,43 @@
       var index = 0;
       var active = 0;
       function finishSwap() {
-        if (state.cancelled) return;
+        if (state.cancelled || state.stage === 'done') return;
         if (state.done >= state.total || (index >= jobs.length && active === 0)) {
           state.stage = 'done';
           state.bufferPromise = null;
           if (window.__MB_SWITCH && !window.__MB_SWITCH.texDoneMs) {
             window.__MB_SWITCH.texDoneMs = Math.round(performance.now() - window.__MB_SWITCH.startMs);
           }
+          if (typeof window.__MB_TEX_REPORT === 'function') {
+            try { console.info('[MB textures] ' + JSON.stringify(window.__MB_TEX_REPORT())); } catch (e) { /* ignore */ }
+          }
         }
       }
       function startDecode(job) {
         active++;
-        var blob = new Blob([job.bytes], { type: job.mime });
-        createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).then(function (bmp) {
+        var loadImage = job.bytes
+          ? Promise.resolve(job.bytes)
+          : fetch(job.uri, { cache: 'force-cache' }).then(function (r) {
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              return r.arrayBuffer();
+            }).then(function (buf) { return new Uint8Array(buf); });
+        loadImage.then(function (bytes) {
+          var blob = new Blob([bytes], { type: job.mime || 'image/png' });
+          return createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+        }).then(function (bmp) {
           if (state.cancelled) { if (bmp && bmp.close) bmp.close(); return; }
           for (var i = 0; i < job.textures.length; i++) {
             var tex = job.textures[i];
             var old = tex.image;
+            var ow = old && (old.width || old.naturalWidth) || 0;
+            var oh = old && (old.height || old.naturalHeight) || 0;
+            var nw = bmp && (bmp.width || bmp.naturalWidth) || 0;
+            var nh = bmp && (bmp.height || bmp.naturalHeight) || 0;
+            // WebGL2 texStorage2D makes the GPU allocation immutable. Three.js
+            // would only call texSubImage2D when the image changes, which cannot
+            // grow a 720px LOD allocation to 4096px. Dispose so the next render
+            // recreates the GPU texture at the full-resolution dimensions.
+            if (ow !== nw || oh !== nh) tex.dispose();
             tex.image = bmp;
             tex.needsUpdate = true;
             closeOld(old, bmp);
@@ -6186,6 +6378,7 @@
     var dt = lastTickMs ? Math.min(0.05, (nowMs - lastTickMs) / 1000) : 0;
     lastTickMs = nowMs;
     if (animMixer && animPlaying && veilRevealed) animMixer.update(dt);
+    if (animAction) syncAnimProgress(false);
     if (twistState && window.MBElbowTools) window.MBElbowTools.updateTwistHelpers(twistState);
     if (elbowState && window.MBElbowTools) window.MBElbowTools.update(elbowState);
     applyKeyboardView(dt);
@@ -6214,6 +6407,48 @@
       if (modelFrames >= 2) revealVeil();
     }
   }
+
+  // Developer/diagnostic hook: report the resolution of the texture objects
+  // actually assigned to each material slot (not just the GLB image table).
+  window.__MB_TEX_REPORT = function () {
+    var report = { upgrade: null, materials: [] };
+    var u = window.__MB_TEX_UPGRADE;
+    if (u) {
+      report.upgrade = {
+        stage: u.stage, done: u.done, total: u.total,
+        previewTextures: u.previewTextures, cancelled: !!u.cancelled
+      };
+    }
+    if (!model) return report;
+    var seen = {};
+    var slotNames = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap',
+      'aoMap', 'alphaMap', 'bumpMap', 'specularMap', 'clearcoatMap',
+      'clearcoatNormalMap', 'clearcoatRoughnessMap', 'sheenColorMap',
+      'sheenRoughnessMap', 'transmissionMap', 'thicknessMap'];
+    model.traverse(function (o) {
+      if (!o.isMesh || !o.material) return;
+      var list = Array.isArray(o.material) ? o.material : [o.material];
+      for (var i = 0; i < list.length; i++) {
+        var m = list[i];
+        if (!m) continue;
+        var key = m.uuid || m.name || String(i);
+        if (seen[key]) continue;
+        seen[key] = true;
+        var item = { name: m.name || '', group: effectiveGroupOf(m, m.name || ''), slots: {} };
+        for (var s = 0; s < slotNames.length; s++) {
+          var tex = m[slotNames[s]];
+          if (!tex) continue;
+          var im = tex.image;
+          item.slots[slotNames[s]] = {
+            width: im ? (im.width || im.naturalWidth || 0) : 0,
+            height: im ? (im.height || im.naturalHeight || 0) : 0
+          };
+        }
+        report.materials.push(item);
+      }
+    });
+    return report;
+  };
   // Start the GLB request before the other boot requests and before the first
   // frame; the PMREM environment is built inside startModelFetch() while the
   // download is in flight.

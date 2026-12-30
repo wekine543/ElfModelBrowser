@@ -491,3 +491,33 @@ body.poses-mode select#sort { display: none; }
 @media (max-width: 620px) {
   .set-grid { grid-template-columns: 1fr; }
 }
+
+/* ------------------------------------------------------ shared textures -- */
+.models-tool-btn { display: none !important; }
+body:not(.motions-mode):not(.poses-mode):not(.characters-mode) .models-tool-btn { display: inline-flex !important; }
+.tex-panel { display: flex; flex-direction: column; gap: 10px; user-select: text; }
+.tex-lead { font-size: 12px; line-height: 1.65; color: #a9b9d2; }
+.tex-loading { padding: 18px 8px; text-align: center; color: #8f9fba; font-size: 12.5px; }
+.tex-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.tex-card {
+  min-width: 0; padding: 9px 11px; border-radius: 9px;
+  background: rgba(255, 255, 255, .04); border: 1px solid rgba(140, 165, 205, .16);
+}
+.tex-card span { display: block; font-size: 10.5px; color: #8495b0; letter-spacing: .3px; }
+.tex-card b { display: block; margin-top: 3px; font-size: 14px; font-weight: 650; color: #edf4ff; font-variant-numeric: tabular-nums; }
+.tex-card small { display: block; margin-top: 2px; font-size: 10.5px; line-height: 1.45; color: #8c9db8; }
+.tex-card.good b { color: #9fe1b6; }
+.tex-card.warn b { color: #ffd089; }
+.tex-progress[hidden], .tex-result[hidden] { display: none; }
+.tex-progress-top { display: flex; justify-content: space-between; gap: 10px; font-size: 11.5px; color: #b8c7de; margin-bottom: 6px; }
+.tex-progress-top b { flex: 0 0 auto; color: #a9c4f2; font-weight: 500; font-variant-numeric: tabular-nums; }
+.tex-bar { height: 8px; border-radius: 4px; overflow: hidden; background: rgba(255, 255, 255, .08); }
+.tex-bar i { display: block; height: 100%; width: 0; border-radius: 4px; background: linear-gradient(90deg, #3f78e6, #8bb5ff); transition: width .25s ease; }
+.tex-bar.ind i { width: 38%; animation: qslide 1.15s ease-in-out infinite; }
+.tex-result { padding: 8px 10px; border-radius: 8px; font-size: 11.5px; line-height: 1.55; color: #c9d7ec; background: rgba(70, 110, 190, .16); border: 1px solid rgba(110, 150, 235, .3); }
+.tex-result.err { color: #ffc0c0; background: rgba(180, 60, 60, .14); border-color: rgba(230, 110, 110, .34); }
+.tex-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.tex-actions .btn { padding: 7px 12px; font-size: 12px; }
+.tex-note { font-size: 10.5px; line-height: 1.6; color: #7888a2; }
+.tex-note b { color: #9fb2d0; font-weight: 500; }
+@media (max-width: 620px) { .tex-stats { grid-template-columns: 1fr; } }

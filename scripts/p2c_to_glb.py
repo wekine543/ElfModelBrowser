@@ -350,12 +350,11 @@ def png_bytes(w, h, bpp, data, flip_rows):
 # Texture store for GLB (PNG bytes, alpha composition)
 # ---------------------------------------------------------------------------
 class GlbStore:
-    def __init__(self, p2c_dir, flip, max_tex=0, keep_tex=None, tex_caps=None):
+    def __init__(self, p2c_dir, flip, max_tex=0, keep_tex=None):
         self.p2c_dir = p2c_dir
         self.flip = flip
         self.max_tex = max_tex or 0
-        self.keep_tex = set(keep_tex or ())  # texture indices kept at full size
-        self.tex_caps = dict(tex_caps or {})  # per-texture caps; missing -> max_tex
+        self.keep_tex = set(keep_tex or ())  # textures kept at source resolution
         self.raw = {}
         self.images = {}     # cache key -> png bytes (or None)
         self._stats = {}
@@ -364,7 +363,7 @@ class GlbStore:
     def _cap_for(self, idx):
         if idx in self.keep_tex:
             return 0
-        return self.tex_caps.get(idx, self.max_tex)
+        return self.max_tex
 
     def _load(self, idx):
         if idx in self.raw:
@@ -614,47 +613,23 @@ def material_group_hint(name, shader='', hair=False):
     return '其他'
 
 
-SKIN_KEEP_TEX_NAMES = ('torso', 'neck', 'face')
+def skin_texture_indices(mats, used_order):
+    """Texture indices referenced by any material in the 皮肤 group.
 
-
-def is_skin_keep_material(name):
-    """Torso / Neck / Face skins keep their original texture resolution."""
-    n = re.sub(r'^m\d+[_-]', '', str(name or ''), flags=re.I).lower()
-    return bool(re.match(r'^(%s)(?:$|[_\-\s.])' % '|'.join(SKIN_KEEP_TEX_NAMES), n))
-
-
-def texture_size_tiers(mats, used_order, max_tex_size):
-    """Per-texture caps for a capped export.
-
-    Torso / Neck / Face skins keep their original sheet, other skin materials
-    cap at max_tex_size and non-skin materials at half that (at least 256px).
-    A texture shared by several materials follows the loosest tier, so a face
-    sheet shared with Lips stays sharp. Returns (keep_tex, tex_caps).
+    These always keep their source resolution. A sheet shared with a non-skin
+    material is kept as well, since the same image also feeds the skin material.
     """
-    if max_tex_size <= 0:
-        return (), {}
-    nonskin_cap = max(256, int(max_tex_size) // 2)
-    caps = {}
+    keep = set()
     for mi in used_order:
         m = mats[mi]
         grp = m.get('group') or material_group_hint(m.get('name', ''), m.get('shader', ''))
-        if grp == '皮肤':
-            cap = 0 if is_skin_keep_material(m.get('name', '')) else int(max_tex_size)
-        else:
-            cap = nonskin_cap
+        if grp != '皮肤':
+            continue
         for entry in m.get('textures') or ():
             ti = entry[1] if len(entry) > 1 else -1
-            if not isinstance(ti, int) or ti < 0:
-                continue
-            if ti not in caps:
-                caps[ti] = cap
-            elif cap == 0 or caps[ti] == 0:
-                caps[ti] = 0
-            else:
-                caps[ti] = max(caps[ti], cap)
-    keep = tuple(sorted(i for i, c in caps.items() if c <= 0))
-    tex_caps = {i: c for i, c in caps.items() if c > 0}
-    return keep, tex_caps
+            if isinstance(ti, int) and ti >= 0:
+                keep.add(ti)
+    return tuple(sorted(keep))
 
 
 # Eye catch-light shells (EyeReflection / Iris_Reflect ...) are black diffuse
@@ -2202,9 +2177,9 @@ class GlbBuilder:
 _WORKER_STORE = None
 
 
-def _pool_init(p2c_dir, flip, max_tex=0, keep_tex=(), tex_caps=None):
+def _pool_init(p2c_dir, flip, max_tex=0, keep_tex=()):
     global _WORKER_STORE
-    _WORKER_STORE = GlbStore(p2c_dir, flip, max_tex, keep_tex, tex_caps)
+    _WORKER_STORE = GlbStore(p2c_dir, flip, max_tex, keep_tex)
 
 
 def _pool_task(task):
@@ -2264,7 +2239,6 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
     if store is None:
         store = GlbStore(p2c_dir, tex_flip, max_tex_size)
     skin_tex = ()
-    tex_caps = {}
     gb = GlbBuilder()
     meshes = snap['meshes']
     mats = snap['materials']
@@ -2369,16 +2343,14 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
         # 单文件资源包没有头发粒子，用头发网格的线性顶点色均值代替
         hair_tint = [min(1.0, max(0.0, float(c))) for c in snap['hairTint']]
 
-    # Torso / Neck / Face skins keep their original sheets; other skin textures
-    # cap at max_tex_size, non-skin at half of it. A sheet shared with a kept
-    # skin material follows the looser cap.
+    # Skin textures always keep their source resolution. Only non-skin
+    # textures use the max edge cap; sheets shared with skin also stay full.
     if max_tex_size > 0:
-        skin_tex, tex_caps = texture_size_tiers(mats, used_order, max_tex_size)
+        skin_tex = skin_texture_indices(mats, used_order)
+        store.max_tex = int(max_tex_size)
         store.keep_tex = set(skin_tex)
-        store.tex_caps = dict(tex_caps)
-        if skin_tex:
-            log('贴图尺寸：保留原图 %d 张（Torso/Neck/Face 及共用），皮肤上限 %d，非皮肤上限 %d' % (
-                len(skin_tex), max_tex_size, max(256, max_tex_size // 2)))
+        log('贴图尺寸：皮肤保留原图 %d 张（含共用），其他贴图上限 %d' % (
+            len(skin_tex), max_tex_size))
 
     # ---- worker pool (texture decode/png, stats, hair) ---------------------
     pool = None
@@ -2415,7 +2387,7 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
             try:
                 if pool is None:
                     pool = ProcessPoolExecutor(max_workers=workers, initializer=_pool_init,
-                                               initargs=(p2c_dir, tex_flip, max_tex_size, skin_tex, tex_caps))
+                                               initargs=(p2c_dir, tex_flip, max_tex_size, skin_tex))
                 futs = {pool.submit(_pool_task, t): i for i, t in enumerate(tasks)}
                 for fut in as_completed(futs):
                     i = futs[fut]

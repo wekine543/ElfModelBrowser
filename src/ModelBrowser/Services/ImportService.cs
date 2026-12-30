@@ -56,6 +56,7 @@ public sealed class ImportService : IAsyncDisposable
     private static readonly Regex JobIdRx = new(@"^[0-9a-f]{8}$", RegexOptions.Compiled);
     private readonly string _dataRoot;
     private readonly LibraryStore _library;
+    private readonly TextureLibraryService _textures;
     private readonly MotionStore _motionStore;
     private readonly Func<string> _baseUrl;
     private readonly string _token;
@@ -82,11 +83,12 @@ public sealed class ImportService : IAsyncDisposable
         public string? BindCharacter;
     }
 
-    public ImportService(string dataRoot, LibraryStore library, MotionStore motionStore, Func<string> baseUrl,
+    public ImportService(string dataRoot, LibraryStore library, TextureLibraryService textures, MotionStore motionStore, Func<string> baseUrl,
         string token, Action<string>? log = null, Action<string, string>? onModelImported = null)
     {
         _dataRoot = Path.GetFullPath(dataRoot);
         _library = library;
+        _textures = textures;
         _motionStore = motionStore;
         _baseUrl = baseUrl;
         _token = token;
@@ -545,7 +547,22 @@ public sealed class ImportService : IAsyncDisposable
         else
         {
             glbPath = job.SourcePath;
+            try
+            {
+                // Keep the established "无法解析 GLB" error for invalid uploads
+                // before touching the shared texture store.
+                GlbInspector.Inspect(glbPath);
+            }
+            catch (Exception ex)
+            {
+                Fail(jobId, "无法解析 GLB：" + ex.Message);
+                return;
+            }
         }
+
+        var prepared = await PrepareSharedTexturesAsync(jobId, job, glbPath, isP2c, ct);
+        if (string.IsNullOrEmpty(prepared)) return;
+        glbPath = prepared;
 
         Update(jobId, j =>
         {
@@ -659,6 +676,70 @@ public sealed class ImportService : IAsyncDisposable
             if (created) TryDeleteDir(dir);
             Fail(jobId, "写入模型库失败：" + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Move embedded images into the shared content-addressed store before
+    /// hashing / copying the model. Uploaded GLBs are never modified in place;
+    /// converter output lives in a job temp folder and can be rewritten there.
+    /// </summary>
+    private async Task<string?> PrepareSharedTexturesAsync(string jobId, ImportJob job, string glbPath, bool isP2c, CancellationToken ct)
+    {
+        Update(jobId, j =>
+        {
+            j.Progress = new JobProgress { Label = "整理共享贴图" };
+            j.UpdatedAt = DateTimeOffset.Now;
+        });
+        try
+        {
+            if (isP2c)
+            {
+                await Task.Run(() =>
+                {
+                    ExternalizeTemporaryOrInPlace(glbPath, ct);
+                    var lod = LodSourcePath(glbPath);
+                    if (File.Exists(lod)) ExternalizeTemporaryOrInPlace(lod, ct);
+                }, ct);
+                return glbPath;
+            }
+
+            var work = Path.Combine(_dataRoot, "tmp", "import-" + jobId);
+            Directory.CreateDirectory(work);
+            lock (_gate)
+            {
+                if (_byId.TryGetValue(jobId, out var entry)) entry.TempDir = work;
+            }
+            var outFull = Path.Combine(work, "model.glb");
+            var outLod = Path.Combine(work, "model_lod.glb");
+            await Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                var fullInfo = _textures.ExternalizeGlb(job.SourcePath, outFull, ct);
+                if (!fullInfo.Changed) File.Copy(job.SourcePath, outFull, overwrite: true);
+                var lodSource = LodSourcePath(job.SourcePath);
+                if (File.Exists(lodSource))
+                {
+                    var lodInfo = _textures.ExternalizeGlb(lodSource, outLod, ct);
+                    if (!lodInfo.Changed) File.Copy(lodSource, outLod, overwrite: true);
+                }
+            }, ct);
+            return outFull;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            Fail(jobId, "整理共享贴图失败：" + ex.Message);
+            _log?.Invoke("shared texture import failed " + jobId + ": " + ex.Message);
+            return null;
+        }
+    }
+
+    private void ExternalizeTemporaryOrInPlace(string path, CancellationToken ct)
+    {
+        var temp = path + ".texopt.tmp";
+        try { if (File.Exists(temp)) File.Delete(temp); } catch { /* ignore */ }
+        var info = _textures.ExternalizeGlb(path, temp, ct);
+        if (info.Changed) _textures.CommitExternalized(path, temp);
     }
 
     /// <summary>Runs the Python converter once per job; the output goes under data\tmp\job-&lt;id&gt;.</summary>

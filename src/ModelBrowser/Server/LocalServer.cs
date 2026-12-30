@@ -21,6 +21,7 @@ public sealed class LocalServer : IAsyncDisposable
     private readonly string _appVersion;
     private readonly HashSet<string> _allowedHosts;
     private readonly LibraryStore _library;
+    private readonly TextureLibraryService _textures;
     private readonly LightingStore _lighting;
     private readonly BackgroundStore _background;
     private readonly ViewerStateStore _viewerState;
@@ -52,6 +53,7 @@ public sealed class LocalServer : IAsyncDisposable
             "localhost:" + port,
         };
         _library = new LibraryStore(_dataRoot, msg => ServerLog("LIB " + msg));
+        _textures = new TextureLibraryService(_dataRoot, _library, msg => ServerLog("TEX " + msg));
         _lighting = new LightingStore(_dataRoot, msg => ServerLog("LIGHT " + msg));
         _background = new BackgroundStore(_dataRoot, msg => ServerLog("BG " + msg));
         _viewerState = new ViewerStateStore(_dataRoot, msg => ServerLog("VIEWER " + msg));
@@ -65,7 +67,7 @@ public sealed class LocalServer : IAsyncDisposable
             msg => ServerLog("CHAR " + msg));
         _cards = new CharacterCardStore(Path.Combine(_webRoot, "graph", "cards.json"), _dataRoot,
             msg => ServerLog("CARDS " + msg));
-        _import = new ImportService(_dataRoot, _library, _motions, () => BaseUrl, Token, msg => ServerLog("IMPORT " + msg),
+        _import = new ImportService(_dataRoot, _library, _textures, _motions, () => BaseUrl, Token, msg => ServerLog("IMPORT " + msg),
             (characterId, modelId) => _characters.BindInternal(characterId, modelId));
     }
 
@@ -239,11 +241,12 @@ public sealed class LocalServer : IAsyncDisposable
                     AppSettingsStore.Save(candidate);
                     ServerLog("settings updated python=" + candidate.PythonPath + " browser=" + candidate.BrowserPath +
                               " hairDensity=" + candidate.HairDensity + " hairPoints=" + candidate.HairPoints +
-                              " hairWidth=" + candidate.HairWidth + " maxTex=" + candidate.MaxTexSize + " smooth=" + candidate.SmoothEdges + " mirror=" + candidate.MirrorX + " flip=" + candidate.TexFlip +
+                              " hairWidth=" + candidate.HairWidth + " nonSkinTex=" + candidate.NonSkinTexSize + " smooth=" + candidate.SmoothEdges + " mirror=" + candidate.MirrorX + " flip=" + candidate.TexFlip +
                               " idle=" + candidate.ConvertIdleTimeoutSec + " max=" + candidate.ConvertMaxTimeoutSec +
                               " bg=" + candidate.ViewerBackground +
                               " hairWorkers=" + candidate.ViewerHairWorkers +
                               " bgmVol=" + candidate.ViewerBgmVolume +
+                              " graphModelWidth=" + candidate.GraphModelWidth +
                               " dataDir=" + candidate.DataDir);
                     await WriteJsonAsync(res, 200, BuildSettingsResponse());
                     return;
@@ -501,6 +504,72 @@ public sealed class LocalServer : IAsyncDisposable
                     charactersAdded,
                     relationsUpdated,
                 });
+                return;
+            }
+
+            // /api/textures — 共享贴图统计、优化、清理与迁移备份
+            if (seg.Length >= 2 && seg[1] == "textures")
+            {
+                if (seg.Length == 3 && seg[2] == "stats" && method == "GET")
+                {
+                    var stats = await Task.Run(() => _textures.GetStats());
+                    await WriteJsonAsync(res, 200, stats);
+                    return;
+                }
+                if (seg.Length == 3 && seg[2] == "status" && method == "GET")
+                {
+                    await WriteJsonAsync(res, 200, new
+                    {
+                        busy = _textures.IsBusy,
+                        progress = _textures.GetProgress(),
+                        lastMessage = _textures.LastMessage,
+                        lastError = _textures.LastError,
+                    });
+                    return;
+                }
+                if (seg.Length == 3 && seg[2] == "migrate" && method == "POST")
+                {
+                    if (_textures.IsBusy)
+                    {
+                        await WriteJsonAsync(res, 409, new { error = "贴图整理正在进行中，请稍候" });
+                        return;
+                    }
+                    if (_import.GetJobs().Active > 0)
+                    {
+                        await WriteJsonAsync(res, 409, new { error = "请等待导入或缩略图任务完成后再优化已有模型" });
+                        return;
+                    }
+                    if (!_textures.TryStartMigration(out var error))
+                    {
+                        await WriteJsonAsync(res, 409, new { error });
+                        return;
+                    }
+                    await WriteJsonAsync(res, 202, new { started = true });
+                    return;
+                }
+                if (seg.Length == 3 && seg[2] == "cleanup" && method == "POST")
+                {
+                    if (_import.GetJobs().Active > 0)
+                    {
+                        await WriteJsonAsync(res, 409, new { error = "请等待导入或缩略图任务完成后再清理贴图" });
+                        return;
+                    }
+                    var cleanup = _textures.CleanupUnreferenced();
+                    await WriteJsonAsync(res, cleanup.Ok ? 200 : (cleanup.Error != null && cleanup.Error.Contains("正在进行") ? 409 : 500), cleanup);
+                    return;
+                }
+                if (seg.Length == 4 && seg[2] == "backups" && seg[3] == "delete" && method == "POST")
+                {
+                    if (_import.GetJobs().Active > 0)
+                    {
+                        await WriteJsonAsync(res, 409, new { error = "请等待导入或缩略图任务完成后再删除迁移备份" });
+                        return;
+                    }
+                    var deleted = _textures.DeleteBackups();
+                    await WriteJsonAsync(res, deleted.Ok ? 200 : (deleted.Error != null && deleted.Error.Contains("正在进行") ? 409 : 500), deleted);
+                    return;
+                }
+                await MethodNotAllowedAsync(res);
                 return;
             }
 
@@ -1446,6 +1515,66 @@ public sealed class LocalServer : IAsyncDisposable
                     await ServeFileAsync(res, glb, "model/gltf-binary", "no-store", method == "HEAD");
                     return;
                 }
+
+                if (seg.Length == 6 && seg[3] == "file" && seg[4] == "textures" &&
+                    (method == "GET" || method == "HEAD"))
+                {
+                    if (_library.GetSummary(id) == null) { await NotFoundModelAsync(res); return; }
+                    var name = Uri.UnescapeDataString(seg[5]);
+                    if (!_textures.TryGetSharedTexturePath(name, out var texturePath, out var textureMime))
+                    {
+                        await WriteJsonAsync(res, 400, new { error = "贴图文件名无效" });
+                        return;
+                    }
+                    if (!File.Exists(texturePath))
+                    {
+                        await WriteJsonAsync(res, 404, new { error = "共享贴图不存在" });
+                        return;
+                    }
+                    await ServeFileAsync(res, texturePath, textureMime,
+                        "public, max-age=31536000, immutable", method == "HEAD");
+                    return;
+                }
+
+                if (seg.Length == 5 && seg[3] == "export" && seg[4] == "standalone" &&
+                    (method == "GET" || method == "HEAD"))
+                {
+                    var summary = _library.GetSummary(id);
+                    if (summary == null) { await NotFoundModelAsync(res); return; }
+                    if (_textures.IsBusy)
+                    {
+                        await WriteJsonAsync(res, 409, new { error = "贴图整理正在进行中，请稍后再导出独立模型" });
+                        return;
+                    }
+                    var source = _library.GetGlbPath(id);
+                    if (!File.Exists(source)) { await NotFoundModelAsync(res); return; }
+                    var tmpDir = Path.Combine(_dataRoot, "tmp");
+                    Directory.CreateDirectory(tmpDir);
+                    var temp = Path.Combine(tmpDir, "export-" + Guid.NewGuid().ToString("N")[..10] + ".glb");
+                    var serving = false;
+                    try
+                    {
+                        await Task.Run(() => _textures.MaterializeGlb(source, temp));
+                        var safeName = string.Concat((summary.Name ?? id).Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch));
+                        if (string.IsNullOrWhiteSpace(safeName)) safeName = id;
+                        var downloadName = safeName + ".glb";
+                        res.Headers["Content-Disposition"] = "attachment; filename=\"standalone.glb\"; filename*=UTF-8''" +
+                            Uri.EscapeDataString(downloadName);
+                        serving = true;
+                        await ServeFileAsync(res, temp, "model/gltf-binary", "no-store", method == "HEAD");
+                        ServerLog("standalone export " + id + " " + new FileInfo(temp).Length + "B");
+                    }
+                    catch (Exception ex)
+                    {
+                        ServerLog("standalone export failed " + id + ": " + ex.Message);
+                        if (!serving) await WriteJsonAsync(res, 500, new { error = "导出独立模型失败：" + ex.Message });
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(temp)) File.Delete(temp); } catch { /* ignore */ }
+                    }
+                    return;
+                }
             }
 
             await WriteJsonAsync(res, 404, new { error = "接口不存在", path });
@@ -1505,6 +1634,11 @@ public sealed class LocalServer : IAsyncDisposable
             await WriteJsonAsync(res, 400, new { error = "要绑定的人物不存在" });
             return;
         }
+        if (_textures.IsBusy)
+        {
+            await WriteJsonAsync(res, 409, new { error = "共享贴图整理正在进行中，请稍后再导入" });
+            return;
+        }
         var jobs = _import.EnqueuePaths(paths, conflict, bindCharacter);
         await WriteJsonAsync(res, 200, new { jobs });
     }
@@ -1550,9 +1684,10 @@ public sealed class LocalServer : IAsyncDisposable
                 hairWidth = new[] { 0, 5 },
                 hairChainsMax = new[] { 8, 192 },
                 hairBonesPerChain = new[] { 4, 32 },
-                maxTexSize = new[] { 256, 8192 },
+                nonSkinTexSize = new[] { 256, 8192 },
                 convertIdleTimeoutSec = new[] { 10, 3600 },
                 convertMaxTimeoutSec = new[] { 30, 7200 },
+                graphModelWidth = new[] { 0, 1600 },
             },
         };
     }
@@ -1670,8 +1805,8 @@ public sealed class LocalServer : IAsyncDisposable
                 case "hairBonesPerChain":
                     target.HairBonesPerChain = RequireInt(v, "hairBonesPerChain", 4, 32);
                     break;
-                case "maxTexSize":
-                    target.MaxTexSize = RequireInt(v, "maxTexSize", 256, 8192);
+                case "nonSkinTexSize":
+                    target.NonSkinTexSize = RequireInt(v, "nonSkinTexSize", 256, 8192);
                     break;
                 case "mirrorX":
                     target.MirrorX = RequireBool(v, "mirrorX");
@@ -1701,6 +1836,9 @@ public sealed class LocalServer : IAsyncDisposable
                     break;
                 case "viewerBgmVolume":
                     target.ViewerBgmVolume = RequireInt(v, "viewerBgmVolume", 0, 100);
+                    break;
+                case "graphModelWidth":
+                    target.GraphModelWidth = RequireInt(v, "graphModelWidth", 0, 1600);
                     break;
                 default:
                     break; // ignore unknown fields for forward compatibility

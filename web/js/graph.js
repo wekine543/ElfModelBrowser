@@ -5,6 +5,8 @@
   var $ = function (id) { return document.getElementById(id); };
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var STATE_KEY = 'mb_graph_ui_v1';
+  var MODEL_WIDTH_MIN = 320;
+  var MODEL_WIDTH_MAX = 1600;
   var cfg = null;
 
   var st = {
@@ -51,6 +53,9 @@
     edgeActiveG: null,
     detailSig: '',
     detailCharId: '',
+    modelWidth: 0,
+    modelWidthTouched: false,
+    modelWidthSaveTimer: 0,
     modelViewer: null,
     cards: {},
     cardsStamp: '',
@@ -263,6 +268,7 @@
     st.models = (cfg.getModels && cfg.getModels()) || [];
     st.jobs = (cfg.getJobs && cfg.getJobs()) || [];
     bindStaticEvents();
+    loadModelCardWidth();
     loadGraph();
     loadCards(false);
   }
@@ -1860,6 +1866,144 @@
     panel.scrollTop = scrollTop;
   }
 
+  function loadModelCardWidth() {
+    if (!cfg || !cfg.api) return;
+    cfg.api('/api/settings').then(function (res) {
+      if (st.modelWidthTouched) return;
+      var w = Number(res && res.settings && res.settings.graphModelWidth);
+      if (!isFinite(w) || w < MODEL_WIDTH_MIN) return;
+      st.modelWidth = Math.round(w);
+      applyModelCardWidth();
+    }).catch(function () { /* keep the responsive default */ });
+  }
+
+  function modelCardWidthBounds(card) {
+    var host = card && card.parentElement;
+    var hostWidth = host ? (host.clientWidth || host.getBoundingClientRect().width) : window.innerWidth;
+    var reserve = 468;
+    try {
+      var raw = window.getComputedStyle(card).getPropertyValue('--gm-reserve');
+      var parsed = parseFloat(raw);
+      if (isFinite(parsed) && parsed > 0) reserve = parsed;
+    } catch (e) { /* keep desktop default */ }
+    var available = Math.max(0, hostWidth - reserve);
+    return {
+      min: Math.min(MODEL_WIDTH_MIN, available),
+      max: Math.min(MODEL_WIDTH_MAX, available)
+    };
+  }
+
+  function syncModelResizeGrip() {
+    var grip = $('gmResize');
+    var card = $('graphModel');
+    if (!grip || !card) return;
+    var bounds = modelCardWidthBounds(card);
+    var width = card.getBoundingClientRect().width;
+    grip.setAttribute('aria-valuemin', String(Math.round(bounds.min)));
+    grip.setAttribute('aria-valuemax', String(Math.round(bounds.max)));
+    grip.setAttribute('aria-valuenow', String(Math.round(width)));
+  }
+
+  function applyModelCardWidth() {
+    var card = $('graphModel');
+    if (!card) return;
+    if (st.modelWidth > 0) card.style.setProperty('--gm-width', Math.round(st.modelWidth) + 'px');
+    else card.style.removeProperty('--gm-width');
+    syncModelResizeGrip();
+  }
+
+  function scheduleModelWidthSave() {
+    if (st.modelWidthSaveTimer) clearTimeout(st.modelWidthSaveTimer);
+    st.modelWidthSaveTimer = setTimeout(function () {
+      st.modelWidthSaveTimer = 0;
+      var width = Math.round(st.modelWidth);
+      cfg.api('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ graphModelWidth: width })
+      }).catch(function (e) {
+        if (cfg.toast) cfg.toast('模型卡片宽度保存失败：' + (e && e.message ? e.message : e));
+      });
+    }, 180);
+  }
+
+  function setModelCardWidth(width, persist) {
+    st.modelWidthTouched = true;
+    st.modelWidth = Math.max(0, Math.round(Number(width) || 0));
+    applyModelCardWidth();
+    if (persist) scheduleModelWidthSave();
+  }
+
+  function bindModelResizeGrip(grip) {
+    grip.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      var card = $('graphModel');
+      if (!card) return;
+      e.preventDefault();
+      e.stopPropagation();
+      try { grip.focus({ preventScroll: true }); } catch (err) { /* ignore */ }
+      var startX = e.clientX;
+      var startWidth = card.getBoundingClientRect().width;
+      var bounds = modelCardWidthBounds(card);
+      var pointerId = e.pointerId;
+      var changed = false;
+      try { grip.setPointerCapture(pointerId); } catch (err) { /* ignore */ }
+      card.classList.add('resizing');
+      document.body.classList.add('gm-resizing');
+
+      function onMove(ev) {
+        if (ev.pointerId !== pointerId) return;
+        var width = startWidth + (ev.clientX - startX);
+        width = Math.max(bounds.min, Math.min(bounds.max, width));
+        width = Math.round(width);
+        if (width === st.modelWidth) return;
+        st.modelWidthTouched = true;
+        st.modelWidth = width;
+        changed = true;
+        applyModelCardWidth();
+      }
+
+      function onEnd(ev) {
+        if (ev.pointerId !== pointerId) return;
+        grip.removeEventListener('pointermove', onMove);
+        grip.removeEventListener('pointerup', onEnd);
+        grip.removeEventListener('pointercancel', onEnd);
+        grip.removeEventListener('lostpointercapture', onEnd);
+        try { grip.releasePointerCapture(pointerId); } catch (err) { /* ignore */ }
+        card.classList.remove('resizing');
+        document.body.classList.remove('gm-resizing');
+        if (changed) scheduleModelWidthSave();
+        else syncModelResizeGrip();
+      }
+
+      grip.addEventListener('pointermove', onMove);
+      grip.addEventListener('pointerup', onEnd);
+      grip.addEventListener('pointercancel', onEnd);
+      grip.addEventListener('lostpointercapture', onEnd);
+    });
+
+    grip.addEventListener('dblclick', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      setModelCardWidth(0, true);
+      if (cfg.toast) cfg.toast('模型卡片宽度已恢复默认');
+    });
+
+    grip.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      var card = $('graphModel');
+      if (!card) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var bounds = modelCardWidthBounds(card);
+      var step = e.shiftKey ? 48 : 16;
+      var base = st.modelWidth > 0 ? st.modelWidth : card.getBoundingClientRect().width;
+      var next = base + (e.key === 'ArrowRight' ? step : -step);
+      next = Math.max(bounds.min, Math.min(bounds.max, next));
+      setModelCardWidth(next, true);
+    });
+  }
+
   function closeModelViewer() {
     var card = $('graphModel');
     if (card) {
@@ -1895,7 +2039,18 @@
     frame.src = '/view/' + encodeURIComponent(b.modelId) + '?embed=1';
     card.appendChild(close);
     card.appendChild(frame);
+    var grip = document.createElement('div');
+    grip.className = 'gm-resize';
+    grip.id = 'gmResize';
+    grip.tabIndex = 0;
+    grip.setAttribute('role', 'separator');
+    grip.setAttribute('aria-orientation', 'vertical');
+    grip.setAttribute('aria-label', '拖动调整模型卡片宽度');
+    grip.title = '拖动调整模型卡片宽度；双击恢复默认；方向键微调（Shift 加速）';
+    bindModelResizeGrip(grip);
+    card.appendChild(grip);
     card.hidden = false;
+    applyModelCardWidth();
   }
 
   function updateSelectedNodeBadge(id) {
@@ -2287,6 +2442,7 @@
     window.addEventListener('resize', function () {
       if (!st.active) return;
       if (!st.viewReady) pumpView();
+      if (st.modelViewer) syncModelResizeGrip();
     });
 
     // 嵌入的模型查看页按 Esc 时只关闭左侧卡片，不导航整个关系网页面。

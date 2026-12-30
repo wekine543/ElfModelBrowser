@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using ModelBrowser.Services;
 
 namespace ModelBrowser;
@@ -18,7 +19,11 @@ public sealed class AppSettings
     public int HairChainsMax { get; set; } = 48;
     /// <summary>Joints (bones) per synthetic hair chain.</summary>
     public int HairBonesPerChain { get; set; } = 12;
-    public int MaxTexSize { get; set; } = 2048;
+    /// <summary>Max edge for non-skin textures; skin textures always keep their source size.</summary>
+    public int NonSkinTexSize { get; set; }
+    /// <summary>Legacy tier base (0.4.15-0.4.18): migrated once to NonSkinTexSize = value/2.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxTexSize { get; set; }
     public bool MirrorX { get; set; } = true;
     public bool TexFlip { get; set; } = true;
     public int ConvertIdleTimeoutSec { get; set; } = 300;
@@ -29,6 +34,8 @@ public sealed class AppSettings
     public int ViewerHairWorkers { get; set; } = 0;
     /// <summary>Viewer BGM volume percent (0-100).</summary>
     public int ViewerBgmVolume { get; set; } = 80;
+    /// <summary>Relation-graph model card width in CSS px; 0 = responsive default.</summary>
+    public int GraphModelWidth { get; set; } = 0;
     /// <summary>Legacy global initial POSE (before per-model viewer-state); migrated once and cleared.</summary>
     public string ViewerInitialPoseId { get; set; } = "";
 
@@ -97,8 +104,14 @@ public static class AppSettingsStore
         s.HairChainsMax = Math.Clamp(s.HairChainsMax, 8, 192);
         if (s.HairBonesPerChain <= 0) s.HairBonesPerChain = 12;
         s.HairBonesPerChain = Math.Clamp(s.HairBonesPerChain, 4, 32);
-        if (s.MaxTexSize <= 0) s.MaxTexSize = 2048;
-        s.MaxTexSize = Math.Clamp(s.MaxTexSize, 256, 8192);
+        if (s.NonSkinTexSize <= 0)
+        {
+            s.NonSkinTexSize = (s.MaxTexSize.HasValue && s.MaxTexSize.Value > 0)
+                ? Math.Clamp(s.MaxTexSize.Value / 2, 256, 8192)
+                : 1024;
+        }
+        s.NonSkinTexSize = Math.Clamp(s.NonSkinTexSize, 256, 8192);
+        s.MaxTexSize = null;
         if (s.ConvertIdleTimeoutSec <= 0) s.ConvertIdleTimeoutSec = 300;
         s.ConvertIdleTimeoutSec = Math.Clamp(s.ConvertIdleTimeoutSec, 10, 3600);
         if (s.ConvertMaxTimeoutSec <= 0) s.ConvertMaxTimeoutSec = 900;
@@ -110,6 +123,7 @@ public static class AppSettingsStore
         if (s.ViewerHairWorkers < 0) s.ViewerHairWorkers = 0;
         s.ViewerHairWorkers = Math.Clamp(s.ViewerHairWorkers, 0, 64);
         s.ViewerBgmVolume = Math.Clamp(s.ViewerBgmVolume, 0, 100);
+        s.GraphModelWidth = s.GraphModelWidth <= 0 ? 0 : Math.Clamp(s.GraphModelWidth, 320, 1600);
         var poseId = (s.ViewerInitialPoseId ?? "").Trim();
         s.ViewerInitialPoseId = System.Text.RegularExpressions.Regex.IsMatch(poseId, @"^\d{8}-\d{6}-[0-9a-f]{4}$")
             ? poseId : "";

@@ -294,7 +294,7 @@
         p1.textContent = '将把「' + m.name + '」的整个模型文件夹送入 Windows 回收站，模型库中不再显示。';
         var p2 = document.createElement('p');
         p2.className = 'modal-note';
-        p2.textContent = '包含：模型文件、缩略图、独立光照配置。回收站里可以找回。';
+        p2.textContent = '包含：模型文件、缩略图、独立光照配置。共享贴图不会随模型立即删除，仍可供其他模型使用；回收站里可以找回模型。';
         body.appendChild(p1);
         body.appendChild(p2);
       },
@@ -319,6 +319,17 @@
         }
       ]
     });
+  }
+
+  function exportStandaloneGlb(m) {
+    var a = document.createElement('a');
+    a.href = '/api/models/' + encodeURIComponent(m.id) + '/export/standalone?t=' + encodeURIComponent(token);
+    a.download = '';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { try { document.body.removeChild(a); } catch (e) { /* ignore */ } }, 800);
+    toast('正在准备独立 GLB：会把共享贴图重新嵌入，文件较大，请稍候…');
   }
 
   function regenerateThumbnail(m) {
@@ -912,6 +923,7 @@
     thumb: '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 4v4.5h-4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>',
     copy: '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="10" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A1.5 1.5 0 0 0 13.5 5h-7A1.5 1.5 0 0 0 5 6.5v7A1.5 1.5 0 0 0 6.5 15H9" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
     paste: '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="5" y="5" width="14" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="9" y="3.5" width="6" height="3" rx="1" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9 11h6M9 14.5h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+    exportGlb: '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 3v11m0 0l-4-4m4 4l4-4M4 17v2.5h16V17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     bgm: '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M9 17.5V5.6l9-1.8v11.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="6.6" cy="17.6" r="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="15.6" cy="15.4" r="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
     del: '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 7h16M9 7V4.8h6V7M6.5 7l.9 12.2h9.2L17.5 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/><path d="M10 10.5v5.5M14 10.5v5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>'
   };
@@ -983,6 +995,7 @@
         else if (act === 'thumb') regenerateThumbnail(m);
         else if (act === 'copy') copyMaterialParams(m);
         else if (act === 'paste') pasteMaterialParams(m);
+        else if (act === 'exportGlb') exportStandaloneGlb(m);
         else if (act === 'del') promptDelete(m);
       });
       return btn;
@@ -1001,6 +1014,7 @@
       : '粘贴材质参数（尚无已复制的内容）');
     if (!clip || clip.sourceId === m.id) pasteBtn.disabled = true;
     actions.appendChild(pasteBtn);
+    actions.appendChild(makeAction('exportGlb', '导出独立 GLB（重新内嵌共享贴图，便于单独拷贝）'));
     actions.appendChild(makeAction('thumb', '重新生成缩略图'));
     actions.appendChild(makeAction('del', '删除（送入回收站）', 'del'));
     card.appendChild(actions);
@@ -1773,6 +1787,7 @@
   $('pickBtn').addEventListener('click', requestPick);
   $('emptyPick').addEventListener('click', requestPick);
   if ($('motionPick')) $('motionPick').addEventListener('click', requestPick);
+  if ($('storageBtn')) $('storageBtn').addEventListener('click', openTextureStorage);
   $('settingsBtn').addEventListener('click', openSettings);
   $('libTabs').addEventListener('click', function (e) {
     var btn = e.target && e.target.closest ? e.target.closest('button[data-tab]') : null;
@@ -1958,6 +1973,279 @@
     return el;
   }
 
+  // ------------------------------------------------- shared texture storage --
+
+  function openTextureStorage() {
+    var modal = $('modalMask').querySelector('.modal');
+    var active = true;
+    var pollTimer = 0;
+    var latestStats = null;
+    var pendingMessage = '';
+    var pendingError = '';
+
+    function texCard(label, value, small, cls) {
+      return '<div class="tex-card' + (cls ? ' ' + cls : '') + '"><span>' + escapeHtml(label) + '</span><b>' +
+        escapeHtml(value) + '</b><small>' + escapeHtml(small || '') + '</small></div>';
+    }
+
+    function clearPoll() {
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = 0; }
+    }
+
+    function setProgress(progress, busy) {
+      var box = $('texProgress');
+      if (!box) return;
+      if (!busy) { box.hidden = true; return; }
+      var p = progress || { done: 0, total: 0, label: '准备整理共享贴图' };
+      var label = $('texProgressLabel');
+      var pctEl = $('texProgressPct');
+      var bar = $('texProgressBar');
+      var total = Math.max(0, Number(p.total) || 0);
+      var done = Math.max(0, Math.min(Number(p.done) || 0, total));
+      var pct = total > 0 ? Math.round(done / total * 100) : 0;
+      box.hidden = false;
+      if (label) label.textContent = p.label || '正在整理共享贴图';
+      if (pctEl) pctEl.textContent = total > 0 ? (done + ' / ' + total + ' · ' + pct + '%') : '处理中…';
+      if (bar) {
+        bar.parentNode.classList.toggle('ind', total <= 0);
+        bar.style.width = total > 0 ? pct + '%' : '';
+      }
+    }
+
+    function showResult(text, isError) {
+      var el = $('texResult');
+      if (!el) return;
+      el.hidden = !text;
+      el.className = 'tex-result' + (isError ? ' err' : '');
+      el.textContent = text || '';
+    }
+
+    function renderStats(s) {
+      latestStats = s;
+      var statsEl = $('texStats');
+      var actions = $('texActions');
+      if (!statsEl || !actions) return;
+      if (s.busy) {
+        statsEl.innerHTML = '<div class="tex-loading" style="grid-column:1 / -1">正在整理已有模型贴图…</div>';
+        actions.innerHTML = '';
+        setProgress(s.progress, true);
+        startPolling();
+        return;
+      }
+      setProgress(null, false);
+      var cards = '';
+      cards += texCard('模型文件', s.modelCount + ' 个 · ' + fmtBytes(s.modelBytes || 0),
+        s.glbCount + ' 个 GLB（含 LOD）');
+      cards += texCard('共享贴图库', (s.storeFiles || 0) + ' 张 · ' + fmtBytes(s.storeBytes || 0),
+        '被当前模型引用 ' + (s.referencedStoreFiles || 0) + ' 张 · ' + fmtBytes(s.referencedStoreBytes || 0));
+      cards += texCard('仍内嵌的贴图', (s.embeddedImages || 0) + ' 张 · ' + fmtBytes(s.embeddedImageBytes || 0),
+        (s.embeddedImages || 0) > 0
+          ? '迁移到共享库后可减少约 ' + fmtBytes(s.potentialSavingsBytes || 0) + ' 重复占用'
+          : '所有模型都已使用共享贴图', (s.embeddedImages || 0) > 0 ? 'warn' : 'good');
+      cards += texCard('未引用贴图', (s.unreferencedStoreFiles || 0) + ' 张 · ' + fmtBytes(s.unreferencedStoreBytes || 0),
+        '清理时会送入 Windows 回收站');
+      cards += texCard('迁移备份', (s.backupFiles || 0) + ' 个 · ' + fmtBytes(s.backupBytes || 0),
+        (s.backupFiles || 0) > 0 ? '验证模型正常后可删除备份释放空间' : '目前没有迁移备份');
+      statsEl.innerHTML = cards;
+
+      var html = '';
+      if ((s.embeddedImages || 0) > 0) {
+        html += '<button type="button" class="btn primary" id="texMigrate">优化已有模型（预计减少 ' +
+          fmtBytes(s.potentialSavingsBytes || 0) + '）</button>';
+      } else {
+        html += '<button type="button" class="btn ghost" disabled>已有模型均已共享贴图</button>';
+      }
+      if ((s.unreferencedStoreFiles || 0) > 0) {
+        html += '<button type="button" class="btn ghost" id="texCleanup">清理未引用贴图</button>';
+      }
+      if ((s.backupFiles || 0) > 0) {
+        html += '<button type="button" class="btn ghost" id="texDeleteBackups">删除迁移备份（释放 ' +
+          fmtBytes(s.backupBytes || 0) + '）</button>';
+      }
+      html += '<button type="button" class="btn ghost" id="texRefresh">重新统计</button>';
+      actions.innerHTML = html;
+      var migrateBtn = $('texMigrate');
+      if (migrateBtn) migrateBtn.addEventListener('click', function () {
+        if (!active) return;
+        setModalError('');
+        var all = actions.querySelectorAll('button');
+        for (var i = 0; i < all.length; i++) all[i].disabled = true;
+        pendingMessage = '';
+        pendingError = '';
+        setProgress({ done: 0, total: 0, label: '准备优化已有模型贴图' }, true);
+        api('/api/textures/migrate', { method: 'POST' }).then(function () {
+          if (!active) return;
+          startPolling();
+        }).catch(function (e) {
+          if (!active) return;
+          setProgress(null, false);
+          setModalError(e.message);
+          loadStats();
+        });
+      });
+      var cleanupBtn = $('texCleanup');
+      if (cleanupBtn) cleanupBtn.addEventListener('click', function () {
+        if (!active) return;
+        var handle = $('modalMask').hidden ? null : modalHandle;
+        if (handle) handle.close();
+        openTextureCleanupConfirm();
+      });
+      var backupBtn = $('texDeleteBackups');
+      if (backupBtn) backupBtn.addEventListener('click', function () {
+        if (!active) return;
+        var handle = $('modalMask').hidden ? null : modalHandle;
+        if (handle) handle.close();
+        openTextureBackupConfirm();
+      });
+      var refreshBtn = $('texRefresh');
+      if (refreshBtn) refreshBtn.addEventListener('click', loadStats);
+    }
+
+    function startPolling() {
+      if (!active) return;
+      clearPoll();
+      api('/api/textures/status').then(function (st) {
+        if (!active) return;
+        if (st.busy) {
+          setProgress(st.progress, true);
+          pollTimer = setTimeout(startPolling, 550);
+          return;
+        }
+        setProgress(null, false);
+        pendingMessage = st.lastMessage || '';
+        pendingError = st.lastError || '';
+        if (pendingMessage) toast(pendingMessage);
+        loadModels(false);
+        loadStats();
+      }).catch(function () {
+        if (!active) return;
+        pollTimer = setTimeout(startPolling, 1400);
+      });
+    }
+
+    function loadStats() {
+      if (!active) return;
+      clearPoll();
+      var statsEl = $('texStats');
+      var actions = $('texActions');
+      if (statsEl) statsEl.innerHTML = '<div class="tex-loading" style="grid-column:1 / -1">正在统计贴图占用…</div>';
+      if (actions) actions.innerHTML = '';
+      showResult('', false);
+      api('/api/textures/stats').then(function (s) {
+        if (!active) return;
+        renderStats(s);
+        if (!s.busy) {
+          if (pendingError) { showResult(pendingError, true); pendingError = ''; }
+          else if (pendingMessage) { showResult(pendingMessage, false); pendingMessage = ''; }
+        }
+      }).catch(function (e) {
+        if (!active) return;
+        if (statsEl) statsEl.innerHTML = '<div class="tex-loading" style="grid-column:1 / -1">读取贴图统计失败：' + escapeHtml(e.message) + '</div>';
+      });
+    }
+
+    openModal({
+      title: '共享贴图存储',
+      kind: 'textures',
+      buildBody: function (body) {
+        body.classList.add('tex-panel');
+        body.innerHTML =
+          '<div class="tex-lead">相同贴图只保存一份；每个模型按内容哈希引用共享贴图。优化过程不会重新压缩图片，画质保持不变。</div>' +
+          '<div id="texStats" class="tex-stats"><div class="tex-loading" style="grid-column:1 / -1">正在统计贴图占用…</div></div>' +
+          '<div id="texProgress" class="tex-progress" hidden>' +
+            '<div class="tex-progress-top"><span id="texProgressLabel">准备整理共享贴图</span><b id="texProgressPct">处理中…</b></div>' +
+            '<div class="tex-bar ind"><i id="texProgressBar"></i></div>' +
+          '</div>' +
+          '<div id="texResult" class="tex-result" hidden></div>' +
+          '<div id="texActions" class="tex-actions"></div>' +
+          '<div class="tex-note">首次迁移前请确认磁盘有足够临时空间。旧 GLB 会备份到 <b>data\\backups</b>，验证模型后可在此删除备份。共享贴图独立于模型目录，删除模型不会立即删除贴图；手动清理会把未引用贴图送入回收站，之后恢复旧模型可能缺少贴图。备份请同时复制 <b>data\\models</b> 与 <b>data\\textures</b>。</div>';
+      },
+      buttons: [
+        { label: '关闭', kind: 'ghost', onClick: function (h) { h.close(); } }
+      ],
+      onClose: function () {
+        active = false;
+        clearPoll();
+        $('modalBody').classList.remove('tex-panel');
+        if (modal) modal.style.width = '';
+      }
+    });
+    if (modal) modal.style.width = 'min(680px, 100%)';
+    loadStats();
+  }
+
+  function openTextureCleanupConfirm() {
+    openModal({
+      title: '清理未引用贴图',
+      kind: 'texture-cleanup',
+      buildBody: function (body) {
+        var p1 = document.createElement('p');
+        p1.className = 'modal-text';
+        p1.textContent = '将把共享贴图库中当前没有被任何模型引用的贴图送入 Windows 回收站，释放磁盘空间。';
+        var p2 = document.createElement('p');
+        p2.className = 'modal-note';
+        p2.textContent = '注意：已删除的模型仍可能引用这些贴图。如果之后还要从回收站恢复模型，请先不要清理；清理后恢复旧模型可能缺少图片。';
+        body.appendChild(p1);
+        body.appendChild(p2);
+      },
+      buttons: [
+        { label: '取消', kind: 'ghost', onClick: function (h) { h.close(); } },
+        {
+          label: '清理并送入回收站', kind: 'danger', id: 'texCleanupConfirm',
+          onClick: function (h) {
+            h.setBusy(true);
+            setModalError('');
+            api('/api/textures/cleanup', { method: 'POST' }).then(function (res) {
+              h.setBusy(false);
+              h.close();
+              toast((res && res.message) || '已清理未引用贴图');
+              openTextureStorage();
+            }).catch(function (e) {
+              h.setBusy(false);
+              setModalError(e.message);
+            });
+          }
+        }
+      ]
+    });
+  }
+
+  function openTextureBackupConfirm() {
+    openModal({
+      title: '删除迁移备份',
+      kind: 'texture-backups',
+      buildBody: function (body) {
+        var p1 = document.createElement('p');
+        p1.className = 'modal-text';
+        p1.textContent = '将永久删除 data\\backups 中的旧 GLB 迁移备份，释放它们占用的磁盘空间。';
+        var p2 = document.createElement('p');
+        p2.className = 'modal-note';
+        p2.textContent = '请确认已打开检查过优化后的模型、缩略图和材质状态。当前模型和共享贴图不受影响；删除后不能再用这些备份恢复旧 GLB。';
+        body.appendChild(p1);
+        body.appendChild(p2);
+      },
+      buttons: [
+        { label: '取消', kind: 'ghost', onClick: function (h) { h.close(); } },
+        {
+          label: '永久删除备份', kind: 'danger', id: 'texBackupConfirm',
+          onClick: function (h) {
+            h.setBusy(true);
+            setModalError('');
+            api('/api/textures/backups/delete', { method: 'POST' }).then(function (res) {
+              h.setBusy(false);
+              h.close();
+              toast((res && res.message) || '已删除迁移备份');
+              openTextureStorage();
+            }).catch(function (e) {
+              h.setBusy(false);
+              setModalError(e.message);
+            });
+          }
+        }
+      ]
+    });
+  }
+
   function openSettings() {
     api('/api/settings').then(function (st) {
       var s = st.settings || {};
@@ -1966,7 +2254,7 @@
       var defaults = {
         setPythonPath: '', setBrowserPath: '', setDataDir: '',
         setHairDensity: 10, setHairPoints: 48, setHairWidth: 0,
-        setHairChainsMax: 48, setHairBonesPerChain: 12, setMaxTexSize: 2048,
+        setHairChainsMax: 48, setHairBonesPerChain: 12, setNonSkinTexSize: 1024,
         setIdleTimeout: 300, setMaxTimeout: 900, setMirrorX: true, setTexFlip: true, setSmoothEdges: true
       };
       function num(id, value, attrs) {
@@ -2009,7 +2297,7 @@
         grid.appendChild(settingField('发丝宽度 mm（0 = 自动）', num('setHairWidth', s.hairWidth, { min: 0, max: 5, step: 0.05 })));
         grid.appendChild(settingField('每簇头发骨骼数（4～32，越大弯曲越细腻；重新导入模型后生效）', num('setHairBonesPerChain', s.hairBonesPerChain, { min: 4, max: 32, step: 1 })));
         grid.appendChild(settingField('头发最多骨链数（8～192，越大相邻发束越独立；重新导入模型后生效）', num('setHairChainsMax', s.hairChainsMax, { min: 8, max: 192, step: 1 })));
-        grid.appendChild(settingField('皮肤贴图最大边长（像素，256～8192；躯干/颈部/脸部保留原图，非皮肤减半）', num('setMaxTexSize', s.maxTexSize, { min: 256, max: 8192, step: 256 })));
+        grid.appendChild(settingField('非皮肤贴图最大边长（像素，256～8192；皮肤贴图始终保留原图）', num('setNonSkinTexSize', s.nonSkinTexSize, { min: 256, max: 8192, step: 256 })));
         var smoothWrap = document.createElement('div');
         smoothWrap.className = 'set-field';
         smoothWrap.style.gridColumn = '1 / -1';
@@ -2178,7 +2466,7 @@
                 hairWidth: parseFloat(fields.setHairWidth.value),
                 hairChainsMax: parseInt(fields.setHairChainsMax.value, 10),
                 hairBonesPerChain: parseInt(fields.setHairBonesPerChain.value, 10),
-                maxTexSize: parseInt(fields.setMaxTexSize.value, 10),
+                nonSkinTexSize: parseInt(fields.setNonSkinTexSize.value, 10),
                 smoothEdges: fields.setSmoothEdges.checked,
                 mirrorX: fields.setMirrorX.checked,
                 texFlip: fields.setTexFlip.checked,
@@ -2187,10 +2475,11 @@
                 viewerBackground: fields.setBgColor && fields.setBgColor.dataset.gradient !== '1'
                   ? String(fields.setBgColor.value || '').toLowerCase() : ''
               };
-              if (isNaN(payload.hairDensity) || isNaN(payload.hairPoints) || isNaN(payload.maxTexSize) ||
+              if (isNaN(payload.hairDensity) || isNaN(payload.hairPoints) ||
                   isNaN(payload.hairChainsMax) || isNaN(payload.hairBonesPerChain) ||
+                  isNaN(payload.nonSkinTexSize) ||
                   isNaN(payload.convertIdleTimeoutSec) || isNaN(payload.convertMaxTimeoutSec)) {
-                setModalError('请填写有效的整数（头发密度 / 采样点数 / 骨骼数 / 骨链数 / 贴图边长 / 超时秒数）');
+                setModalError('请填写有效的整数（头发密度 / 采样点数 / 骨骼数 / 骨链数 / 非皮肤贴图边长 / 超时秒数）');
                 return;
               }
               if (isNaN(payload.hairWidth)) payload.hairWidth = 0;

@@ -257,8 +257,10 @@ body.characters-mode .search input { user-select: text; }
 
 /* ============================================================ 人物详情侧边栏 == */
 .graph-model {
+  --gm-default: 465px;
+  --gm-reserve: 468px;
   position: absolute; left: 14px; top: 14px; bottom: 14px;
-  width: min(465px, calc(100% - 468px)); z-index: 8;
+  width: min(var(--gm-width, var(--gm-default)), calc(100% - var(--gm-reserve))); z-index: 8;
   overflow: hidden; border-radius: 14px; cursor: default;
   background: #0e1014;
   border: 1px solid rgba(140, 170, 225, .3);
@@ -266,8 +268,26 @@ body.characters-mode .search input { user-select: text; }
 }
 .graph-model[hidden] { display: none; }
 .graph-model iframe { display: block; width: 100%; height: 100%; border: 0; background: #12151b; }
+.gm-resize {
+  position: absolute; right: 0; top: 0; bottom: 0; width: 12px; z-index: 3;
+  cursor: ew-resize; touch-action: none; outline: none;
+}
+.gm-resize::after {
+  content: ""; position: absolute; right: 3px; top: 50%; width: 3px; height: 42px;
+  border-radius: 3px; background: rgba(150, 180, 235, .38);
+  transform: translateY(-50%); opacity: .35;
+  transition: opacity .15s, background .15s, height .15s;
+}
+.graph-model:hover .gm-resize::after,
+.graph-model.resizing .gm-resize::after,
+.gm-resize:focus-visible::after { opacity: 1; background: #7fa8f5; height: 64px; }
+.gm-resize:hover::after { opacity: 1; background: #a8c6ff; height: 64px; }
+.gm-resize:focus-visible { box-shadow: inset -2px 0 0 rgba(127, 168, 245, .9); }
+.graph-model.resizing iframe,
+body.gm-resizing iframe { pointer-events: none; }
+body.gm-resizing, body.gm-resizing * { cursor: ew-resize !important; user-select: none !important; }
 .gm-close {
-  position: absolute; right: 10px; top: 10px; z-index: 2; width: 25px; height: 25px;
+  position: absolute; right: 10px; top: 10px; z-index: 6; width: 25px; height: 25px;
   border-radius: 7px; cursor: pointer; font-size: 15px; line-height: 23px; color: #c9d6ea;
   border: 1px solid rgba(140, 170, 225, .22); background: rgba(15, 19, 27, .78);
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
@@ -467,17 +487,18 @@ body.characters-mode .search input { user-select: text; }
 .mp-empty { padding: 20px 10px; text-align: center; color: #8b99b0; font-size: 12px; }
 
 @media (max-width: 1080px) {
-  .graph-model { width: min(435px, calc(100% - 458px)); }
+  .graph-model { --gm-default: 435px; --gm-reserve: 458px; }
   .graph-detail { width: 360px; }
 }
 @media (max-width: 980px) {
-  .graph-model { width: min(405px, calc(100% - 368px)); }
+  .graph-model { --gm-default: 405px; --gm-reserve: 368px; }
   .graph-detail { width: 330px; }
   .graph-hud { max-width: 56%; }
   .gh-tip { display: none; }
 }
 @media (max-width: 760px) {
   .graph-model { left: 10px; right: 10px; top: 10px; bottom: auto; width: auto; height: 42%; }
+  .gm-resize { display: none; }
   .graph-detail { left: 10px; right: 10px; top: auto; bottom: 54px; width: auto; max-height: 52%; }
   .graph-zoom { bottom: 10px; left: 10px; }
   .search-results { width: 300px; }
