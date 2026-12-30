@@ -6,10 +6,10 @@
   // Embedded read-only card used by the character graph: hide editing
   // controls while keeping state/motion/POSE viewing.
   var isEmbed = params.get('embed') === '1';
-  // Interactive viewers leave room for HUD/panels and manual camera work;
   // 720x900 thumbnails fill their 4:5 card more tightly with a safe margin.
-  var VIEW_FIT_MARGIN = 1.16;
   var THUMB_FIT_MARGIN = 1.08;
+  var CAMERA_FULL_FIT = 1.12; // 全身镜头：略小于窗口高度
+  var CAMERA_HALF_FIT = 1.06; // 半身镜头：头到上腹部占据窗口
   var thumbProfile = isThumb ? { startMs: Math.round(performance.now()), marks: {} } : null;
   function thumbMark(name) {
     if (thumbProfile) thumbProfile.marks[name] = Math.round(performance.now() - thumbProfile.startMs);
@@ -106,7 +106,7 @@
     var dxThumb = (size.x * 0.5) / tanH / aThumb;
     var dxView = (size.x * 0.5) / tanH / aView;
     var dThumb = Math.max(dy, dxThumb * THUMB_FIT_MARGIN) * THUMB_FIT_MARGIN;
-    var dView = Math.max(dy, dxView * VIEW_FIT_MARGIN) * VIEW_FIT_MARGIN;
+    var dView = Math.max(dy, dxView) * CAMERA_FULL_FIT;
     return (dThumb > 0 && dView > 0) ? dThumb / dView : 1;
   }
   function revealVeil() {
@@ -3387,17 +3387,23 @@
     var center = box.getCenter(new THREE.Vector3());
     var size = box.getSize(new THREE.Vector3());
     var radius = Math.max(size.x, size.y, size.z) * 0.5;
+    var target = center.clone();
+    var face = currentFaceFrame();
+    var dir = new THREE.Vector3(0, 0, 1);
+    if (face) {
+      target.x = face.mid.x;
+      target.z = face.mid.z;
+      dir = cameraYawDirection(face);
+    }
     var vfov = camera.fov * Math.PI / 180;
     var aspect = W / H;
     var distY = (size.y * 0.5) / Math.tan(vfov / 2);
     var distX = (size.x * 0.5) / Math.tan(vfov / 2) / aspect;
     var dist = Math.max(distY, distX * THUMB_FIT_MARGIN) * THUMB_FIT_MARGIN;
     if (!isFinite(dist) || dist <= 0) dist = radius * 3 + 0.1;
-    var yaw = 15 * Math.PI / 180, pitch = 4 * Math.PI / 180;
-    var dir = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).normalize();
     var tcam = new THREE.PerspectiveCamera(camera.fov, aspect, Math.max(0.001, dist * 0.005), dist * 60);
-    tcam.position.copy(center).addScaledVector(dir, dist);
-    tcam.lookAt(center);
+    tcam.position.copy(target).addScaledVector(dir, dist);
+    tcam.lookAt(target);
     tcam.updateProjectionMatrix();
     tcam.updateMatrixWorld(true);
 
@@ -5262,6 +5268,13 @@
 
   // ---- camera / model -----------------------------------------------------
   var home = { pos: new THREE.Vector3(), target: new THREE.Vector3() };
+  var cameraBounds = null;
+  var cameraPreset = 'full';
+  var cameraPresetPose = { pos: new THREE.Vector3(), target: new THREE.Vector3(), valid: false };
+  var cameraFace = {
+    valid: false, left: null, right: null, parent: null,
+    localForward: new THREE.Vector3(0, 0, 1)
+  };
   var modelLoaded = false;
   var summaryInfo = null;
   var matPanelApi = null;
@@ -5281,6 +5294,264 @@
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { el.hidden = true; toastTimer = 0; }, 2200);
   }
+
+  function modelArmSpan(root) {
+    if (!root || !root.traverse) return 0;
+    var lefts = [], rights = [];
+    root.traverse(function (o) {
+      if (!o.isBone) return;
+      var n = String(o.name || '').toLowerCase();
+      if (!n) return;
+      if (/(fore|lower|hand|finger|thumb|index|middle|ring|pinky|collar|clavicle|toe|foot|leg|thigh|shin)/.test(n)) return;
+      var left = n.indexOf('left') >= 0 || /(^|[:_\s.])l(sh|arm|upperarm)/.test(n);
+      var right = n.indexOf('right') >= 0 || /(^|[:_\s.])r(sh|arm|upperarm)/.test(n);
+      if (!(left || right)) return;
+      if (!/(shldr|shoulder|upperarm|upper_arm|arm)/.test(n)) return;
+      if (left) lefts.push(o); else rights.push(o);
+    });
+    if (!lefts.length || !rights.length) return 0;
+    var best = 0, a = new THREE.Vector3(), b = new THREE.Vector3();
+    for (var i = 0; i < lefts.length; i++) {
+      lefts[i].getWorldPosition(a);
+      for (var j = 0; j < rights.length; j++) {
+        rights[j].getWorldPosition(b);
+        var dx = a.x - b.x, dz = a.z - b.z;
+        var span = Math.sqrt(dx * dx + dz * dz);
+        if (span > best) best = span;
+      }
+    }
+    return best;
+  }
+
+  function findEyeBones(root) {
+    if (!root || !root.traverse) return null;
+    var left = null, right = null;
+    root.traverse(function (o) {
+      if (!o.isBone) return;
+      var n = String(o.name || '').toLowerCase();
+      if (n.indexOf('eye') < 0) return;
+      if (/(lash|brow|lid|reflect|spec|shadow|socket|highlight|mesh)/.test(n)) return;
+      var isLeft = n.indexOf('left') >= 0 || /(^|[:_\s.-])l($|[:_\s.-])/.test(n) || /^l.*eye/.test(n) || /eye[l]$/.test(n);
+      var isRight = n.indexOf('right') >= 0 || /(^|[:_\s.-])r($|[:_\s.-])/.test(n) || /^r.*eye/.test(n) || /eye[r]$/.test(n);
+      if (isLeft && !left) left = o;
+      if (isRight && !right) right = o;
+    });
+    return left && right ? { left: left, right: right } : null;
+  }
+
+  function commonAncestor(a, b) {
+    var chain = [];
+    for (var p = a; p; p = p.parent) chain.push(p);
+    for (var q = b; q; q = q.parent) {
+      if (chain.indexOf(q) >= 0) return q;
+    }
+    return null;
+  }
+
+  function findHeadBone(root) {
+    if (!root || !root.traverse) return null;
+    var exact = null, fallback = null;
+    root.traverse(function (o) {
+      if (!o.isBone) return;
+      var n = String(o.name || '').toLowerCase();
+      if (!n || n.indexOf('forehead') >= 0) return;
+      if (n === 'head' || /(^|[:_\s.-])head$/.test(n)) { if (!exact) exact = o; return; }
+      if (!fallback && n.indexOf('head') >= 0) fallback = o;
+    });
+    return exact || fallback;
+  }
+
+  // 模型静止姿态默认面向 +Z。记录“正面”在眼骨共同父节点局部空间中的方向，
+  // 之后初始 POSE/动作旋转头部时，可据此把镜头转到当前脸部正前方。
+  function captureFaceOrientation(root) {
+    cameraFace.valid = false;
+    cameraFace.left = null;
+    cameraFace.right = null;
+    cameraFace.parent = null;
+    if (!root) return;
+    var eyes = findEyeBones(root);
+    if (!eyes) return;
+    root.updateMatrixWorld(true);
+    var l = new THREE.Vector3(), r = new THREE.Vector3();
+    eyes.left.getWorldPosition(l);
+    eyes.right.getWorldPosition(r);
+    var axis = l.clone().sub(r);
+    if (axis.lengthSq() < 1e-10) return;
+    axis.normalize();
+    var forward = new THREE.Vector3(0, 0, 1);
+    forward.addScaledVector(axis, -forward.dot(axis));
+    if (forward.lengthSq() < 1e-8) return;
+    forward.normalize();
+    // VaM 导出的骨骼在 glTF 中是平铺的兄弟节点，但每根骨骼的局部旋转
+    // 仍表达头部朝向；优先用 head 骨跟踪动作/POSE，层级骨架同样适用。
+    var parent = findHeadBone(root) || commonAncestor(eyes.left, eyes.right) || eyes.left.parent || eyes.left;
+    var q = new THREE.Quaternion();
+    parent.getWorldQuaternion(q);
+    cameraFace.left = eyes.left;
+    cameraFace.right = eyes.right;
+    cameraFace.parent = parent;
+    cameraFace.localForward.copy(forward).applyQuaternion(q.clone().invert()).normalize();
+    cameraFace.valid = true;
+  }
+
+  function currentFaceFrame() {
+    if (!cameraFace.valid || !model || !cameraFace.left || !cameraFace.right) return null;
+    model.updateMatrixWorld(true);
+    var l = new THREE.Vector3(), r = new THREE.Vector3();
+    cameraFace.left.getWorldPosition(l);
+    cameraFace.right.getWorldPosition(r);
+    var q = new THREE.Quaternion();
+    cameraFace.parent.getWorldQuaternion(q);
+    var forward = cameraFace.localForward.clone().applyQuaternion(q);
+    if (forward.lengthSq() < 1e-10) return null;
+    forward.normalize();
+    return { left: l, right: r, mid: l.clone().add(r).multiplyScalar(0.5), forward: forward };
+  }
+
+  function cameraYawDirection(face) {
+    // 水平面内与两眼连线垂直；用脸部朝向选前后方向，避免仰拍/俯拍改变画面高度。
+    var e = face.left.clone().sub(face.right);
+    e.y = 0;
+    if (e.lengthSq() < 1e-10) {
+      var f = new THREE.Vector3(face.forward.x, 0, face.forward.z);
+      if (f.lengthSq() < 1e-10) f.set(0, 0, 1);
+      return f.normalize();
+    }
+    var dir = new THREE.Vector3(e.z, 0, -e.x).normalize();
+    if (dir.x * face.forward.x + dir.z * face.forward.z < 0) dir.negate();
+    return dir;
+  }
+
+  function updateCameraPresetUi() {
+    var full = $('camFull'), half = $('camHalf');
+    if (full) {
+      full.classList.toggle('active', cameraPreset === 'full');
+      full.setAttribute('aria-pressed', cameraPreset === 'full' ? 'true' : 'false');
+    }
+    if (half) {
+      half.classList.toggle('active', cameraPreset === 'half');
+      half.setAttribute('aria-pressed', cameraPreset === 'half' ? 'true' : 'false');
+    }
+  }
+
+  // 两个正面镜头：full 用全身包围盒适配视口；half 取包围盒顶部三分之一
+  // （头到上腹部），并按窗口纵横比额外约束上半身宽度，避免窄卡片裁掉肩膀。
+  function applyCameraPreset(mode, opts) {
+    if (isThumb || !cameraBounds) return;
+    if (!modelLoaded && !(opts && opts.force)) return;
+    if (mode !== 'half') mode = 'full';
+    var w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
+    var aspect = w / h;
+    var tanV = Math.tan(camera.fov * Math.PI / 360);
+    var size = cameraBounds.size, center = cameraBounds.center;
+    var target = new THREE.Vector3();
+    var dist;
+    if (mode === 'half') {
+      var sliceH = Math.max(1e-4, size.y / 3);
+      target.set(center.x, cameraBounds.max.y - sliceH * 0.5, center.z);
+      var upperWidth = cameraBounds.upperWidth || Math.min(size.x, Math.max(size.y * 0.30, size.x * 0.24));
+      var distV = (sliceH * 0.5) / tanV;
+      var distH = (upperWidth * 0.5) / tanV / Math.max(0.001, aspect);
+      dist = Math.max(distV, distH) * CAMERA_HALF_FIT;
+    } else {
+      target.copy(center);
+      var distY = (size.y * 0.5) / tanV;
+      var distX = (size.x * 0.5) / tanV / Math.max(0.001, aspect);
+      dist = Math.max(distY, distX) * CAMERA_FULL_FIT;
+    }
+    if (!isFinite(dist) || dist <= 0) dist = cameraBounds.radius * 3 + 0.1;
+    camera.aspect = aspect;
+    // 用左右眼骨骼确定正面：target 横向对齐两眼中点；镜头沿眼骨当前
+    // 人脸的水平左右朝向后退，左右眼到镜头的距离基本相等（头部被 POSE/动作旋转也适用）。
+    var face = currentFaceFrame();
+    if (face) {
+      target.x = face.mid.x;
+      target.z = face.mid.z;
+      var dir = cameraYawDirection(face);
+      if (mode === 'half') {
+        // 半身镜头稍微降低到脸部正前方（沿头部俯仰），让人物看起来在看镜头；
+        // target 仍是半身取景框中心，因此不会改变取景范围。
+        camera.position.copy(face.mid).addScaledVector(face.forward, dist);
+      } else {
+        // 全身镜头保持水平，避免俯拍人物。
+        camera.position.copy(target).addScaledVector(dir, dist);
+      }
+    } else {
+      // 没有可识别眼骨的模型退回世界 +Z 正面。
+      camera.position.set(target.x, target.y, target.z + dist);
+    }
+    controls.target.copy(target);
+    camera.near = Math.max(0.001, dist * 0.005);
+    camera.far = Math.max(camera.near + 1, dist * 60);
+    camera.updateProjectionMatrix();
+    camera.lookAt(target);
+    controls.minDistance = cameraBounds.radius * 0.08;
+    controls.maxDistance = cameraBounds.radius * 40;
+    controls.update();
+    cameraPreset = mode;
+    cameraPresetPose.pos.copy(camera.position);
+    cameraPresetPose.target.copy(controls.target);
+    cameraPresetPose.valid = true;
+    updateCameraPresetUi();
+    if (!opts || !opts.silent) showToast(mode === 'half' ? '镜头：半身' : '镜头：全身');
+  }
+
+  function initCameraSwitchUi() {
+    var full = $('camFull'), half = $('camHalf');
+    if (full) full.addEventListener('click', function () {
+      if (!isThumb) applyCameraPreset('full');
+    });
+    if (half) half.addEventListener('click', function () {
+      if (!isThumb) applyCameraPreset('half');
+    });
+    updateCameraPresetUi();
+  }
+  initCameraSwitchUi();
+
+  // 测试/诊断：返回当前镜头与模型包围盒，便于确认全身/半身在各种窗口比例下的投影。
+  window.__MB_CAMERA = function () {
+    var face = currentFaceFrame();
+    var eyes = null;
+    if (face) {
+      camera.updateMatrixWorld(true);
+      var dl = camera.position.distanceTo(face.left);
+      var dr = camera.position.distanceTo(face.right);
+      var pl = face.left.clone().project(camera);
+      var pr = face.right.clone().project(camera);
+      eyes = {
+        left: face.left.toArray(),
+        right: face.right.toArray(),
+        mid: face.mid.toArray(),
+        forward: face.forward.toArray(),
+        distLeft: dl,
+        distRight: dr,
+        distanceDelta: Math.abs(dl - dr),
+        ndcLeft: [pl.x, pl.y, pl.z],
+        ndcRight: [pr.x, pr.y, pr.z]
+      };
+    }
+    return {
+      preset: cameraPreset,
+      viewport: [window.innerWidth, window.innerHeight],
+      aspect: camera.aspect,
+      fov: camera.fov,
+      position: camera.position.toArray(),
+      target: controls.target.toArray(),
+      near: camera.near,
+      far: camera.far,
+      bounds: cameraBounds ? {
+        min: cameraBounds.min.toArray(),
+        max: cameraBounds.max.toArray(),
+        center: cameraBounds.center.toArray(),
+        size: cameraBounds.size.toArray(),
+        radius: cameraBounds.radius,
+        shoulderSpan: cameraBounds.shoulderSpan,
+        upperWidth: cameraBounds.upperWidth
+      } : null,
+      eyes: eyes,
+      fit: { full: CAMERA_FULL_FIT, half: CAMERA_HALF_FIT }
+    };
+  };
 
   function materialAt(clientX, clientY) {
     var rect = renderer.domElement.getBoundingClientRect();
@@ -5357,6 +5628,10 @@
 
   function resetView() {
     if (!modelLoaded) return;
+    if (!isThumb && cameraBounds && cameraPreset) {
+      applyCameraPreset(cameraPreset, { silent: true });
+      return;
+    }
     camera.position.copy(home.pos);
     controls.target.copy(home.target);
     controls.update();
@@ -5563,6 +5838,7 @@
     setupHairSystem(gltf);
     thumbMark('hairReady');
     setupSkinPipeline();
+    captureFaceOrientation(model);
     thumbMark('skinReady');
     applyDeferredInitialPose();
     thumbMark('poseReady');
@@ -5577,29 +5853,51 @@
     var center = box.getCenter(new THREE.Vector3());
     var size = box.getSize(new THREE.Vector3());
     var radius = Math.max(size.x, size.y, size.z) * 0.5;
-    var vfov = camera.fov * Math.PI / 180;
-    var aspect = window.innerWidth / Math.max(1, window.innerHeight);
-    var distY = (size.y * 0.5) / Math.tan(vfov / 2);
-    var distX = (size.x * 0.5) / Math.tan(vfov / 2) / aspect;
-    var fitMargin = isThumb ? THUMB_FIT_MARGIN : VIEW_FIT_MARGIN;
-    var dist = Math.max(distY, distX * fitMargin) * fitMargin;
-    if (!isFinite(dist) || dist <= 0) dist = radius * 3 + 0.1;
-
-    // Same framing as the P2cConverter viewer / thumbnails: slight 3/4 front view.
-    var yaw = 15 * Math.PI / 180;
-    var pitch = 4 * Math.PI / 180;
-    var dir = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).normalize();
-    home.target.copy(center);
-    home.pos.copy(center).addScaledVector(dir, dist);
-    camera.position.copy(home.pos);
-    camera.near = Math.max(0.001, dist * 0.005);
-    camera.far = dist * 60;
-    camera.lookAt(center);
-    camera.updateProjectionMatrix();
-    controls.target.copy(center);
-    controls.minDistance = radius * 0.08;
-    controls.maxDistance = radius * 40;
-    controls.update();
+    if (isThumb) {
+      var vfov = camera.fov * Math.PI / 180;
+      var aspect = window.innerWidth / Math.max(1, window.innerHeight);
+      var distY = (size.y * 0.5) / Math.tan(vfov / 2);
+      var distX = (size.x * 0.5) / Math.tan(vfov / 2) / aspect;
+      var dist = Math.max(distY, distX * THUMB_FIT_MARGIN) * THUMB_FIT_MARGIN;
+      if (!isFinite(dist) || dist <= 0) dist = radius * 3 + 0.1;
+      // 后台/无头缩略图改为全身正面：横向对齐双眼中点，朝向跟随眼骨头部的 yaw。
+      var target = center.clone();
+      var face = currentFaceFrame();
+      var dir = new THREE.Vector3(0, 0, 1);
+      if (face) {
+        target.x = face.mid.x;
+        target.z = face.mid.z;
+        dir = cameraYawDirection(face);
+      }
+      home.target.copy(target);
+      home.pos.copy(target).addScaledVector(dir, dist);
+      camera.position.copy(home.pos);
+      camera.near = Math.max(0.001, dist * 0.005);
+      camera.far = dist * 60;
+      camera.lookAt(target);
+      camera.updateProjectionMatrix();
+      controls.target.copy(target);
+      controls.minDistance = radius * 0.08;
+      controls.maxDistance = radius * 40;
+      controls.update();
+    } else {
+      model.updateMatrixWorld(true);
+      var shoulderSpan = modelArmSpan(model);
+      var upperWidth = shoulderSpan > 0
+        ? Math.min(size.x, Math.max(shoulderSpan * 1.7, size.x * 0.24))
+        : Math.min(size.x, Math.max(size.y * 0.30, size.x * 0.24));
+      cameraBounds = {
+        min: box.min.clone(),
+        max: box.max.clone(),
+        center: center.clone(),
+        size: size.clone(),
+        radius: radius,
+        shoulderSpan: shoulderSpan,
+        upperWidth: upperWidth
+      };
+      cameraPreset = 'full';
+      applyCameraPreset('full', { silent: true, force: true });
+    }
 
     // Align the thumbnail veil with the viewer's own initial framing so the
     // real model appears right underneath it when the veil fades out.
@@ -6063,6 +6361,13 @@
     renderer.setSize(w, h, false);
     camera.aspect = w / Math.max(1, h);
     camera.updateProjectionMatrix();
+    // 只有镜头仍停留在当前预设位置时才随窗口重新适配；用户手动旋转/缩放后
+    // 不强制拉回，避免调整窗口或卡片宽度时覆盖手动视角。
+    if (!isThumb && modelLoaded && cameraBounds && cameraPresetPose.valid &&
+        camera.position.distanceTo(cameraPresetPose.pos) < 1e-4 &&
+        controls.target.distanceTo(cameraPresetPose.target) < 1e-4) {
+      applyCameraPreset(cameraPreset, { silent: true });
+    }
   }
   window.addEventListener('resize', resize);
   resize();
@@ -6152,6 +6457,12 @@
       model = null;
     }
     modelLoaded = false;
+    cameraBounds = null;
+    cameraPresetPose.valid = false;
+    cameraFace.valid = false;
+    cameraFace.left = null;
+    cameraFace.right = null;
+    cameraFace.parent = null;
     elbowState = null;
     twistState = null;
     clearAnimations();

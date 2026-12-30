@@ -548,10 +548,32 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* ------------------------------------------------------ camera switch -- */
+  #cameraSwitch {
+    position: fixed; left: 18px; top: 78px; z-index: 8;
+    display: flex; align-items: center; gap: 3px; padding: 3px;
+    border-radius: 10px; background: rgba(15, 19, 27, .78);
+    border: 1px solid rgba(140, 165, 205, .2);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    font-size: 12px; color: #dfe6f2;
+  }
+  #cameraSwitch button {
+    border: 0; border-radius: 7px; padding: 5px 10px; background: transparent;
+    color: #a9bbd6; font-family: inherit; font-size: 12px; line-height: 16px;
+    cursor: pointer; transition: background .15s, color .15s;
+  }
+  #cameraSwitch button:hover { color: #fff; background: rgba(91, 143, 232, .18); }
+  #cameraSwitch button.active {
+    color: #fff; background: linear-gradient(180deg, rgba(75, 128, 230, .75), rgba(56, 100, 190, .75));
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .3);
+  }
+  #cameraSwitch button:focus-visible { outline: 2px solid #8fc3ff; outline-offset: 1px; }
+
   /* ------------------------------------------------------ thumbnail mode -- */
   body.thumb { background: radial-gradient(115% 85% at 50% 10%, #46506a 0%, #283043 36%, #141821 72%, #0a0c11 100%); }
   body.thumb #hud, body.thumb #hint, body.thumb #matPanel, body.thumb #stateBar,
-  body.thumb #animBar { display: none !important; }
+  body.thumb #animBar, body.thumb #cameraSwitch { display: none !important; }
   /* ----------------------------- 关系网模型卡片（只读嵌入） ------------------- */
   body.embed #hud,
   body.embed #matPanel,
@@ -581,6 +603,7 @@
   body.embed #animBar .ab-sep { margin: 0; }
   body.embed #viewToast { bottom: 96px; max-width: calc(100% - 24px); white-space: normal; text-align: center; }
   body.embed .sb-x { display: none !important; }
+  body.embed #cameraSwitch { left: 10px; top: 56px; }
 </style>
 <script src="/libs/three.min.js"></script>
 <script src="/js/dqs-skinning.js"></script>
@@ -621,6 +644,11 @@
   </div>
 </div>
 <div id="hint">左键拖动 / 方向键 旋转 · W/S 或滚轮 缩放 · A/D 平移 · Z/X 升降 · 按住 Shift 加速 · 右键拖动平移 · 左键单击材质编辑 · 右键单击隐藏材质 · 双击 / R 复位 · G 自动旋转 · Esc 返回模型库</div>
+
+<div id="cameraSwitch" role="group" aria-label="摄像机镜头切换">
+  <button type="button" id="camFull" class="active" aria-pressed="true" title="全身正面镜头">全身</button>
+  <button type="button" id="camHalf" aria-pressed="false" title="半身正面镜头（头到上腹部）">半身</button>
+</div>
 
 <aside id="matPanel">
   <div class="mp-head"><b>光照 / 材质</b><button id="mpToggle" type="button" title="折叠 / 展开">−</button></div>
