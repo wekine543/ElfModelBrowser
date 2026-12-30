@@ -1,0 +1,547 @@
+// 生成人物关系图数据集：合并 关系1/关系2 JSON，复制头像并按势力/小队预计算布局。
+// 用法：node tools/build_character_graph.mjs [pics目录] [输出目录 web/graph]
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadRenameMap } from './character_rename_lib.mjs';
+
+const SRC = path.resolve(process.argv[2] || 'C:/Users/wekine/Downloads/pics');
+const OUT = path.resolve(process.argv[3] || path.join(process.cwd(), 'web/graph'));
+
+// 关系数据里的名字与头像文件名有少量拼写差异，按文件名对应关系映射。
+const AVATAR_ALIAS = {
+  'elvenan': 'elvena.n',
+  'elvenas': 'elvena.s',
+  'karlinaa': 'kariinaa',
+  'karlinaa (2)': 'kariinaa (2)',
+  'liriel': 'lirlel',
+  'ivy': 'lvy',
+  'reles': 'relas',
+  'setsuyu': 'setsuyo',
+  'toto galore': 'toto',
+  'ishyari': 'ishyani',
+  'seoeun': 'seeun',
+  'yeonhwa': 'younghwa',
+  'yoona': 'yoon',
+  'yeri': 'yerin',
+};
+
+// 缺图人物与重复头像人物按人物卡形象描述指定头像。
+// 键为角色编号，值为源素材目录中的头像文件名。
+const AVATAR_BY_ID = {
+  'ARC-14-091': 'mei.jpg',      // Mei：乌黑波浪长发、红唇（保留原图）
+  'ARC-18-092': 'weena.jpg',    // mei：乌黑长直发、白高领、清纯
+  'ARC-31-180': 'susu.jpg',     // yeonhwa：乌黑盘发、成熟干练
+  'ARC-31-183': 'younghwa.jpg', // younghwa：盘发配额饰、红唇（保留原图）
+  'ARC-29-109': 'nako.jpg',     // neko：栗棕发、齐刘海、猫系大眼
+  'ARC-33-152': 'shirou.jpg',   // shiori：深色长发、米白高领、古典温婉
+  'ARC-32-153': 'yuruan.jpg',   // sienna：金色半扎长发、耳坠、舞台气质
+  'ARC-34-154': 'yyvdb.jpg',    // silvia：银灰金长发、金饰、女伯爵
+  'ARC-37-155': 'suzuki.jpg',   // sohee：乌黑薄刘海、发顶束起、元气
+  'ARC-34-156': 'soyoun.jpg',   // solene：深棕长卷、年轻千金
+  'ARC-38-158': 'mel.jpg',      // sophia：纯白修女头纱、白高领
+  'ARC-32-160': 'valentine.jpg',// stella：银白长发、星芒额饰、歌剧女高音
+  'ARC-33-162': 'xuan.jpg',     // sumire：深黑齐刘海、小巧发饰、学院
+  'ARC-36-164': 'vell.jpg',     // talia：栗棕高马尾、英气锐利
+  'ARC-37-165': 'weenter.jpg',  // tamara：赤褐大波浪、明艳大气
+  'ARC-37-166': 'tsugumi.jpg',  // tessa：深棕盘发、成熟端庄
+  'ARC-33-168': 'villi.jpg',    // tsubaki：乌黑齐刘海、红唇、黑金暗红
+  'ARC-38-169': 'yue.jpg',      // una：浅栗棕薄刘海、温柔
+  'ARC-34-170': 'xi.jpg',       // valeria：乌黑长发、繁复星芒额饰、红唇
+  'ARC-38-171': 'urula.jpg',    // vanessa：深棕中分长发、温柔端庄
+  'ARC-35-172': 'Vesper.jpg',   // vera：黑发侧分、冷艳红唇
+  'ARC-34-173': 'valerie.jpg',  // vivian：蜜金长发、温柔名媛
+  'ARC-38-174': 'zadward.jpg',  // wendy：深棕齐刘海、温柔清秀
+  'ARC-35-177': 'siho.jpg',     // xueer：银白长直发、薄刘海、楚楚可怜
+  'ARC-33-184': 'suling.jpg',   // yui：齐肩短发
+  'ARC-32-186': 'tomoko.jpg',   // yuna：双马尾、舞台偶像妆造
+  'ARC-33-187': 'yuan.jpg',     // yuri：乌黑长直发、清纯学妹
+  'ARC-31-188': 'soojin.jpg',   // yvonne：蜜金灰棕长卷、金饰
+  'ARC-35-190': 'yuzhi.jpg',    // zelda：乌黑长直中分、月牙面纹、冷艳
+};
+
+function readRelations(file) {
+  let s = fs.readFileSync(path.join(SRC, file), 'utf8').replace(/^\uFEFF/, '');
+  s = s.replace(/,\s*([}\]])/g, '$1');
+  const j = JSON.parse(s);
+  return j.character_relationships || [];
+}
+
+const rename = loadRenameMap();
+const raw = [...readRelations('关系1.txt'), ...readRelations('关系2.txt')];
+// 关系数据里存在仅大小写不同的同名人物（如 Mei / mei），先按原样精确匹配，再退回不区分大小写。
+const byExactName = new Map();
+const byLowerName = new Map();
+for (const c of raw) {
+  if (!byExactName.has(c.name)) byExactName.set(c.name, c);
+  const key = c.name.toLowerCase();
+  if (byLowerName.has(key)) continue;
+  byLowerName.set(key, c);
+}
+const findRawByName = (name) => byExactName.get(name) || byLowerName.get(name.toLowerCase());
+const rawChars = raw.map((c) => {
+  const relations = (c.relations || c.relationships || []).map((r) => ({
+    target: r.target,
+    relation: r.relation,
+  }));
+  const rn = rename.byId[c.character_id];
+  return {
+    id: c.character_id,
+    name: rn ? rn.name : c.name,
+    cnName: rn ? rn.cnName : (c.cn_name || c.name),
+    title: c.title || '',
+    faction: c.faction || '未分类',
+    squad: c.squad || '未编组',
+    relations,
+  };
+});
+
+// 势力按世界观家族排序，相近的大势力排在一起；未列出的按出现顺序附后。
+const FACTION_ORDER = [
+  '城市底层 / 地下互助网络',
+  '城市工会',
+  '灵压安全署 / 学院派',
+  '灵压安全署 / 遮蔽部直属',
+  '灵压安全署 / 神秘学外围',
+  '灵脉公司 / 文化宣传节点',
+  '灵脉公司 / 黑井技术与实验体',
+  '灵脉公司 / 黑井叛逃与收容',
+  '母系灵脉贵族 / 王室核心',
+  '母系灵脉贵族',
+  '林地精灵',
+  '检疫区',
+  '检疫区 / 地下互助网络',
+  '男性权利组织 / 地下拆锚派',
+];
+// 参考战术地图配色：中等饱和度的平涂色块，适合浅灰底图与白色卡片。
+const PALETTE = [
+  '#5fa9a4', // 城市底层 / 地下互助网络
+  '#d38f57', // 城市工会
+  '#5f9fca', // 灵压安全署 / 学院派
+  '#7f88c8', // 灵压安全署 / 遮蔽部直属
+  '#a58ac6', // 灵压安全署 / 神秘学外围
+  '#d6ae55', // 灵脉公司 / 文化宣传节点
+  '#c98a5a', // 灵脉公司 / 黑井技术与实验体
+  '#c97870', // 灵脉公司 / 黑井叛逃与收容
+  '#b184c2', // 母系灵脉贵族 / 王室核心
+  '#b57bb5', // 母系灵脉贵族
+  '#6fa977', // 林地精灵
+  '#c97f96', // 检疫区
+  '#b7a66c', // 检疫区 / 地下互助网络
+  '#b56b6b', // 男性权利组织 / 地下拆锚派
+];
+
+const factionNames = [];
+for (const n of FACTION_ORDER) if (rawChars.some((c) => c.faction === n)) factionNames.push(n);
+for (const c of rawChars) if (!factionNames.includes(c.faction)) factionNames.push(c.faction);
+
+const factions = factionNames.map((name, i) => ({
+  id: `F${String(i + 1).padStart(2, '0')}`,
+  name,
+  color: PALETTE[i % PALETTE.length],
+  characters: [],
+  squads: [],
+}));
+const factionByName = new Map(factions.map((f) => [f.name, f]));
+
+const squads = [];
+const squadByKey = new Map();
+for (const c of rawChars) {
+  const f = factionByName.get(c.faction);
+  f.characters.push(c);
+  const key = f.id + '|' + c.squad;
+  let sq = squadByKey.get(key);
+  if (!sq) {
+    sq = {
+      id: `S${String(squads.length + 1).padStart(2, '0')}`,
+      name: c.squad,
+      shortName: c.squad.includes('·') ? c.squad.split('·').pop() : c.squad,
+      factionId: f.id,
+      characters: [],
+    };
+    squadByKey.set(key, sq);
+    squads.push(sq);
+    f.squads.push(sq);
+  }
+  sq.characters.push(c);
+}
+
+// ------------------------------------------------------------ 布局计算 --
+// 正六边形蜂窝：每个人物占一格；小队是相邻的紧凑六边形簇；势力是相邻小队组成的领地。
+// 平顶六边形（flat-top），半径 R：宽 2R，高 √3R，列间距 1.5R，行间距 √3R，奇数列垂直错半格。
+const HEX_R = 104;
+const HEX_H = Math.sqrt(3) * HEX_R;
+const NODE_W = 104;
+const NODE_H = 132;
+const HEX_NB = [[1, 0], [0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1]]; // 与六边形 6 条边一一对应
+const K = (q, r) => q + ',' + r;
+
+function axialToXY(q, r) {
+  return { x: 1.5 * HEX_R * q, y: HEX_H * (r + q / 2) };
+}
+
+// 在 R 为单位下计算一组格子的包围盒（含六边形半宽 1、半高 √3/2）。
+function cellBBox(cells) {
+  let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
+  const s3 = Math.sqrt(3);
+  for (const [q, r] of cells) {
+    const x = 1.5 * q;
+    const y = s3 * (r + q / 2);
+    if (x < minx) minx = x;
+    if (x > maxx) maxx = x;
+    if (y < miny) miny = y;
+    if (y > maxy) maxy = y;
+  }
+  const halfW = 1;
+  const halfH = s3 / 2;
+  return {
+    w: maxx - minx + halfW * 2,
+    h: maxy - miny + halfH * 2,
+  };
+}
+
+// 枚举 1..maxN 格的六边形多格骨牌，挑面积/周长/长宽比综合最紧凑的形状。
+function buildCompactShapes(maxN) {
+  const norm = (cells) => {
+    let minq = Infinity, minr = Infinity;
+    for (const [q, r] of cells) { if (q < minq) minq = q; if (r < minr) minr = r; }
+    return cells.map(([q, r]) => [q - minq, r - minr]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  };
+  const keyOf = (cells) => norm(cells).map(([q, r]) => K(q, r)).join(';');
+  let current = new Map([['0,0', [[0, 0]]]]);
+  const result = { 1: [[0, 0]] };
+  for (let n = 2; n <= maxN; n++) {
+    const next = new Map();
+    for (const cells of current.values()) {
+      const set = new Set(cells.map(([q, r]) => K(q, r)));
+      for (const [q, r] of cells) {
+        for (const [dq, dr] of HEX_NB) {
+          const nq = q + dq, nr = r + dr;
+          if (set.has(K(nq, nr))) continue;
+          const cand = [...cells, [nq, nr]];
+          const k = keyOf(cand);
+          if (!next.has(k)) next.set(k, norm(cand));
+        }
+      }
+    }
+    current = next;
+    let best = null;
+    for (const cells of current.values()) {
+      const set = new Set(cells.map(([q, r]) => K(q, r)));
+      let perim = 0;
+      for (const [q, r] of cells) for (const [dq, dr] of HEX_NB) if (!set.has(K(q + dq, r + dr))) perim++;
+      const bb = cellBBox(cells);
+      const aspect = Math.max(bb.w / bb.h, bb.h / bb.w);
+      const score = bb.w * bb.h + perim * 1.8 + (aspect - 1) * 40;
+      if (!best || score < best.score) best = { score, cells };
+    }
+    result[n] = best.cells;
+  }
+  return result;
+}
+
+const SHAPES = buildCompactShapes(10);
+
+// 把势力里的小队簇拼成一块紧凑的六边形领地。
+function packSquadsIntoFaction(f) {
+  const occupied = new Set();
+  let allCells = [];
+  const order = f.squads.slice().sort((a, b) => b.characters.length - a.characters.length || (a.id < b.id ? -1 : 1));
+  for (const sq of order) {
+    const shape = SHAPES[sq.characters.length];
+    if (!shape) throw new Error('no hex shape for squad size ' + sq.characters.length + ': ' + sq.name);
+    if (!occupied.size) {
+      sq._cells = shape.map(([q, r]) => [q, r]);
+    } else {
+      const boundary = new Set();
+      for (const k of occupied) {
+        const [q, r] = k.split(',').map(Number);
+        for (const [dq, dr] of HEX_NB) {
+          const bk = K(q + dq, r + dr);
+          if (!occupied.has(bk)) boundary.add(bk);
+        }
+      }
+      let best = null;
+      const seen = new Set();
+      for (const bk of boundary) {
+        const [aq, ar] = bk.split(',').map(Number);
+        for (const [s0q, s0r] of shape) {
+          const offq = aq - s0q, offr = ar - s0r;
+          const cells = shape.map(([q, r]) => [q + offq, r + offr]);
+          if (cells.some(([q, r]) => occupied.has(K(q, r)))) continue;
+          const pk = cells.map(([q, r]) => K(q, r)).sort().join(';');
+          if (seen.has(pk)) continue;
+          seen.add(pk);
+          let adj = 0;
+          for (const [q, r] of cells) for (const [dq, dr] of HEX_NB) if (occupied.has(K(q + dq, r + dr))) adj++;
+          if (!adj) continue;
+          const comb = [...allCells, ...cells];
+          const bb = cellBBox(comb);
+          const aspect = bb.w / bb.h;
+          const score = -adj * 10000 + bb.w * bb.h * 30 + Math.abs(Math.log(aspect / 1.08)) * 3000;
+          if (!best || score < best.score) best = { score, cells };
+        }
+      }
+      if (!best) throw new Error('pack squad failed: ' + f.name + ' / ' + sq.name);
+      sq._cells = best.cells;
+    }
+    for (const [q, r] of sq._cells) {
+      occupied.add(K(q, r));
+      allCells.push([q, r]);
+    }
+  }
+  let minq = Infinity, minr = Infinity;
+  for (const [q, r] of allCells) { if (q < minq) minq = q; if (r < minr) minr = r; }
+  for (const sq of f.squads) sq._cells = sq._cells.map(([q, r]) => [q - minq, r - minr]);
+  f._cells = allCells.map(([q, r]) => [q - minq, r - minr]);
+  // 队内成员依次落到小队的六边形格子上。
+  for (const sq of f.squads) {
+    const cellsSorted = sq._cells.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    sq.characters.forEach((c, i) => {
+      c.q = cellsSorted[i][0];
+      c.r = cellsSorted[i][1];
+    });
+  }
+}
+
+for (const f of factions) packSquadsIntoFaction(f);
+
+// 势力按大势力家族顺序依次摆放，相关分支紧挨着；势力之间保留一圈空格作为分隔。
+const PLACE_ORDER = [
+  '灵压安全署 / 学院派', '灵压安全署 / 遮蔽部直属', '灵压安全署 / 神秘学外围',
+  '灵脉公司 / 文化宣传节点', '灵脉公司 / 黑井技术与实验体', '灵脉公司 / 黑井叛逃与收容',
+  '母系灵脉贵族', '母系灵脉贵族 / 王室核心',
+  '城市底层 / 地下互助网络', '城市工会',
+  '林地精灵', '检疫区', '检疫区 / 地下互助网络', '男性权利组织 / 地下拆锚派',
+];
+const order = [];
+for (const name of PLACE_ORDER) {
+  const f = factions.find((x) => x.name === name);
+  if (f && !order.includes(f)) order.push(f);
+}
+for (const f of factions) if (!order.includes(f)) order.push(f);
+
+const occupied = new Set();
+const blocked = new Set();
+let placedCells = [];
+let qMin = Infinity, qMax = -Infinity, rMin = Infinity, rMax = -Infinity;
+const RANGE_PAD = 10;
+
+function markOccupied(cells) {
+  for (const [q, r] of cells) {
+    occupied.add(K(q, r));
+    blocked.add(K(q, r));
+    for (const [dq, dr] of HEX_NB) blocked.add(K(q + dq, r + dr));
+  }
+}
+
+for (const f of order) {
+  let best = null;
+  if (!placedCells.length) {
+    f._off = [2, 2];
+    f._cells = f._cells.map(([q, r]) => [q + 2, r + 2]);
+    qMin = 2; qMax = 2; rMin = 2; rMax = 2;
+    for (const [q, r] of f._cells) {
+      qMin = Math.min(qMin, q); qMax = Math.max(qMax, q);
+      rMin = Math.min(rMin, r); rMax = Math.max(rMax, r);
+    }
+    placedCells = placedCells.concat(f._cells);
+    markOccupied(f._cells);
+    continue;
+  }
+  const maxAbs = 40;
+  const q0 = Math.max(-maxAbs, qMin - RANGE_PAD);
+  const q1 = Math.min(maxAbs, qMax + RANGE_PAD);
+  const r0 = Math.max(-maxAbs, rMin - RANGE_PAD);
+  const r1 = Math.min(maxAbs, rMax + RANGE_PAD);
+  for (let offq = q0; offq <= q1; offq++) {
+    for (let offr = r0; offr <= r1; offr++) {
+      const cells = f._cells.map(([q, r]) => [q + offq, r + offr]);
+      let clash = false;
+      for (const [q, r] of cells) if (blocked.has(K(q, r))) { clash = true; break; }
+      if (clash) continue;
+      const comb = placedCells.concat(cells);
+      const bb = cellBBox(comb);
+      const aspect = bb.w / bb.h;
+      // 紧贴既有领地、整体接近 1.55 的长宽比、包围面积尽量小。
+      const score = bb.w * bb.h + Math.abs(Math.log(aspect / 1.55)) * 2600 * (bb.w * bb.h) / 60;
+      if (!best || score < best.score) best = { score, cells, offq, offr };
+    }
+  }
+  if (!best) throw new Error('place faction failed: ' + f.name);
+  f._off = [best.offq, best.offr];
+  f._cells = best.cells;
+  placedCells = placedCells.concat(f._cells);
+  markOccupied(f._cells);
+  for (const [q, r] of f._cells) {
+    qMin = Math.min(qMin, q); qMax = Math.max(qMax, q);
+    rMin = Math.min(rMin, r); rMax = Math.max(rMax, r);
+  }
+}
+
+for (const f of factions) {
+  const [oq, orr] = f._off;
+  f.characters.forEach((c) => { c.q += oq; c.r += orr; });
+  f.squads.forEach((sq) => { sq._cells = sq._cells.map(([q, r]) => [q + oq, r + orr]); });
+}
+
+// 统一转换到世界坐标并加边距（顶部多留一点给势力标题）。
+const M = 170;
+let rawMinX = Infinity, rawMaxX = -Infinity, rawMinY = Infinity, rawMaxY = -Infinity;
+for (const f of factions) {
+  for (const [q, r] of f._cells) {
+    const p = axialToXY(q, r);
+    rawMinX = Math.min(rawMinX, p.x - HEX_R); rawMaxX = Math.max(rawMaxX, p.x + HEX_R);
+    rawMinY = Math.min(rawMinY, p.y - HEX_H / 2); rawMaxY = Math.max(rawMaxY, p.y + HEX_H / 2);
+  }
+}
+const shiftX = M - rawMinX;
+const shiftY = M + 60 - rawMinY;
+const worldW = (rawMaxX - rawMinX) + M * 2;
+const worldH = (rawMaxY - rawMinY) + M * 2 + 60;
+
+for (const f of factions) {
+  f.characters.forEach((c) => {
+    const p = axialToXY(c.q, c.r);
+    c.x = Math.round((p.x + shiftX) * 10) / 10;
+    c.y = Math.round((p.y + shiftY) * 10) / 10;
+  });
+}
+
+// 每个势力的包围盒（六边形格子的外接矩形）。
+for (const f of factions) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const c of f.characters) {
+    minX = Math.min(minX, c.x - HEX_R); maxX = Math.max(maxX, c.x + HEX_R);
+    minY = Math.min(minY, c.y - HEX_H / 2); maxY = Math.max(maxY, c.y + HEX_H / 2);
+  }
+  f.x = minX; f.y = minY;
+  f.w = maxX - minX; f.h = maxY - minY;
+  f.cx = (minX + maxX) / 2; f.cy = (minY + maxY) / 2;
+}
+
+// 每个小队的包围盒。
+for (const sq of squads) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const c of sq.characters) {
+    minX = Math.min(minX, c.x - HEX_R); maxX = Math.max(maxX, c.x + HEX_R);
+    minY = Math.min(minY, c.y - HEX_H / 2); maxY = Math.max(maxY, c.y + HEX_H / 2);
+  }
+  sq.ax = (minX + maxX) / 2; sq.ay = (minY + maxY) / 2;
+  sq.w = maxX - minX; sq.h = maxY - minY;
+  sq._bbox = { minX, minY, maxX, maxY };
+}
+
+// ---------------------------------------------------------- 头像与输出 --
+const files = fs.readdirSync(SRC);
+const imgByLower = new Map();
+for (const fn of files) {
+  if (!/\.(jpg|jpeg|png|webp)$/i.test(fn)) continue;
+  imgByLower.set(fn.replace(/\.[^.]+$/, '').toLowerCase(), fn);
+}
+fs.mkdirSync(path.join(OUT, 'avatars'), { recursive: true });
+for (const fn of fs.readdirSync(path.join(OUT, 'avatars'))) fs.unlinkSync(path.join(OUT, 'avatars', fn));
+
+const characters = [];
+const missingAvatar = [];
+const outChars = [];
+for (const c of rawChars) {
+  const key = c.name.toLowerCase();
+  const want = AVATAR_ALIAS[key] || key;
+  const img = AVATAR_BY_ID[c.id] || imgByLower.get(want);
+  let avatar = null;
+  if (img && fs.existsSync(path.join(SRC, img))) {
+    const ext = path.extname(img).toLowerCase();
+    avatar = `avatars/${c.id}${ext}`;
+    fs.copyFileSync(path.join(SRC, img), path.join(OUT, avatar));
+  } else {
+    missingAvatar.push(c.name);
+  }
+  const sq = squads.find((s) => s.characters.includes(c));
+  const f = factionByName.get(c.faction);
+  outChars.push({
+    id: c.id,
+    name: c.name,
+    cnName: c.cnName,
+    title: c.title || '',
+    factionId: f.id,
+    squadId: sq.id,
+    avatar,
+    q: c.q,
+    r: c.r,
+    x: c.x,
+    y: c.y,
+    relations: c.relations.map((r) => {
+      const t = findRawByName(r.target);
+      return {
+        targetId: t?.character_id || null,
+        target: t ? (rename.byId[t.character_id]?.name || t.name) : r.target,
+        label: r.relation,
+      };
+    }),
+  });
+  characters.push(c);
+}
+
+// 无向边合并双向关系：labels 以人物 id 为键保存“以该人物为中心”的关系名。
+const edgeMap = new Map();
+for (const c of rawChars) {
+  for (const r of c.relations) {
+    const t = findRawByName(r.target);
+    if (!t) continue;
+    const tid = t.character_id;
+    const key = [c.id, tid].sort().join('|');
+    let e = edgeMap.get(key);
+    if (!e) { e = { source: [c.id, tid].sort()[0], target: [c.id, tid].sort()[1], labels: {} }; edgeMap.set(key, e); }
+    e.labels[c.id] = r.relation;
+  }
+}
+
+const out = {
+  version: 1,
+  layout: {
+    width: Math.round(worldW),
+    height: Math.round(worldH),
+    nodeW: NODE_W,
+    nodeH: NODE_H,
+    hexR: HEX_R,
+    hexH: Math.round(HEX_H * 100) / 100,
+  },
+  factions: factions.map((f) => ({
+    id: f.id,
+    name: f.name,
+    color: f.color,
+    cx: Math.round(f.cx * 10) / 10,
+    cy: Math.round(f.cy * 10) / 10,
+    w: Math.round(f.w * 10) / 10,
+    h: Math.round(f.h * 10) / 10,
+    characterCount: f.characters.length,
+    squadCount: f.squads.length,
+  })),
+  squads: squads.map((s) => ({
+    id: s.id,
+    name: s.name,
+    shortName: s.shortName,
+    factionId: s.factionId,
+    cx: Math.round(s.ax * 10) / 10,
+    cy: Math.round(s.ay * 10) / 10,
+    w: Math.round(s.w * 10) / 10,
+    h: Math.round(s.h * 10) / 10,
+    characterCount: s.characters.length,
+  })),
+  characters: outChars,
+  edges: [...edgeMap.values()],
+  stats: {
+    characters: outChars.length,
+    factions: factions.length,
+    squads: squads.length,
+    edges: edgeMap.size,
+    withAvatar: outChars.filter((c) => c.avatar).length,
+    missingAvatar,
+  },
+};
+fs.writeFileSync(path.join(OUT, 'characters.json'), JSON.stringify(out, null, 2), 'utf8');
+
+console.log('world', Math.round(worldW), 'x', Math.round(worldH));
+console.log('characters', out.stats.characters, 'factions', out.stats.factions, 'squads', out.stats.squads, 'edges', out.stats.edges);
+console.log('withAvatar', out.stats.withAvatar, 'missing', missingAvatar.length, missingAvatar.join(', '));
+for (const f of out.factions) console.log(f.id, f.name, 'at', Math.round(f.cx), Math.round(f.cy), f.w + 'x' + f.h, 'squads', f.squadCount, 'chars', f.characterCount);

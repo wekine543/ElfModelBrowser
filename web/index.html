@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ModelBrowser 模型浏览器</title>
+<!--MB_TOKEN-->
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/graph.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo"></span>
+    <div>
+      <div class="brand-title">ModelBrowser</div>
+      <div class="brand-sub">本地模型库</div>
+    </div>
+  </div>
+  <div class="toolbar">
+    <label class="search">
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+        <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/>
+        <path d="M16 16l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <input id="search" type="search" placeholder="搜索模型名或源文件名…" autocomplete="off" spellcheck="false">
+      <kbd>/</kbd>
+      <div id="graphSearchResults" class="search-results" hidden></div>
+    </label>
+    <select id="sort" title="排序方式">
+      <option value="imported">最近导入</option>
+      <option value="name">名称 A→Z</option>
+      <option value="size">体积从大到小</option>
+    </select>
+    <div class="seg" id="sourceFilter" role="group" aria-label="来源筛选">
+      <button type="button" data-src="all" class="on">全部 <b data-c="all">0</b></button>
+      <button type="button" data-src="p2c">VaM <b data-c="p2c">0</b></button>
+      <button type="button" data-src="glb">GLB <b data-c="glb">0</b></button>
+    </div>
+    <button id="cardsExportBtn" class="btn ghost cards-tool-btn" type="button" title="导出全部人物卡">导出人物卡</button>
+    <button id="cardsImportBtn" class="btn ghost cards-tool-btn" type="button" title="导入修改后的人物卡">导入人物卡</button>
+    <button id="settingsBtn" class="btn ghost" type="button" title="转换与缩略图设置">设置</button>
+    <button id="pickBtn" class="btn primary" type="button">导入文件…</button>
+  </div>
+</header>
+
+<main class="page">
+  <div class="lib-head">
+    <div>
+      <h1 id="libTitle">模型库</h1>
+      <p id="libSub">正在读取模型库…</p>
+    </div>
+    <div class="lib-tabs" id="libTabs" role="tablist" aria-label="模型库与动作库切换">
+      <button type="button" class="on" data-tab="models" role="tab" aria-selected="true">模型 <b id="tabModelCount">0</b></button>
+      <button type="button" data-tab="motions" role="tab" aria-selected="false">动作 <b id="tabMotionCount">0</b></button>
+      <button type="button" data-tab="characters" role="tab" aria-selected="false">人物 <b id="tabCharCount">0</b></button>
+    </div>
+  </div>
+  <section id="grid" class="cards" aria-live="polite"></section>
+  <section id="motionGrid" class="cards motion-cards" aria-live="polite" hidden></section>
+
+  <section id="empty" class="empty-state" hidden>
+    <div class="empty-icon">
+      <svg viewBox="0 0 64 64" width="58" height="58" aria-hidden="true">
+        <path d="M32 6l22 12v28L32 58 10 46V18z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M10 18l22 12 22-12M32 30v28" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+      </svg>
+    </div>
+    <h2>模型库还是空的</h2>
+    <p>把 <b>.glb</b> 模型或 VaM 导出的 <b>.assetbundle</b>（连同同名 <b>.assetbundle.p2c</b> 文件夹）拖进窗口，或点击「导入文件…」。模型会收进本地数据文件夹，入库后自动生成缩略图。</p>
+    <button id="emptyPick" class="btn primary" type="button">导入文件…</button>
+  </section>
+
+  <section id="motionEmpty" class="empty-state" hidden>
+    <div class="empty-icon">
+      <svg viewBox="0 0 64 64" width="58" height="58" aria-hidden="true">
+        <rect x="8" y="13" width="48" height="38" rx="9" fill="none" stroke="currentColor" stroke-width="2.6"/>
+        <path d="M27 24.5l14 7.5-14 7.5z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+      </svg>
+    </div>
+    <h2>动作库还是空的</h2>
+    <p>把 PersonToCUAMotion 录制的 <b>.p2cm</b> 动作文件拖进窗口，或点击「导入动作…」。动作独立保存在本地 <b>data\motions</b> 文件夹，可在任意旧格式 CUA 模型查看页底部「动作库」中套用。</p>
+    <button id="motionPick" class="btn primary" type="button">导入动作…</button>
+  </section>
+
+  <section id="noMatch" class="empty-state" hidden>
+    <h2>没有匹配的模型</h2>
+    <p>换个关键词，或者切回「全部」来源。</p>
+    <button id="clearFilter" class="btn ghost" type="button">清除筛选条件</button>
+  </section>
+
+  <section id="graphView" class="graph-view" hidden>
+    <div id="graphViewport" class="graph-viewport">
+      <div id="graphStage" class="graph-stage" data-lod="far">
+        <svg id="graphBg" class="graph-layer graph-bg"></svg>
+        <svg id="graphEdges" class="graph-layer graph-edges"></svg>
+        <div id="graphNodes" class="graph-nodes"></div>
+        <div id="graphLabels" class="graph-labels"></div>
+        <div id="graphRelLabels" class="graph-rel-labels"></div>
+      </div>
+      <div id="graphHud" class="graph-hud"></div>
+      <div id="graphZoom" class="graph-zoom">
+        <button type="button" class="gz-ico" id="gzOut" title="缩小">−</button>
+        <span class="gz-scale" id="gzScale">100%</span>
+        <button type="button" class="gz-ico" id="gzIn" title="放大">+</button>
+        <button type="button" id="gzFit" title="显示全部人物">适应</button>
+        <button type="button" id="gzFocus" title="聚焦当前人物及其关系">聚焦</button>
+      </div>
+      <div id="graphDropHint" class="graph-drop-hint" hidden></div>
+      <aside id="graphDetail" class="graph-detail" hidden></aside>
+      <div id="graphEmpty" class="graph-empty" hidden></div>
+    </div>
+  </section>
+</main>
+
+<aside id="queuePanel" class="queue-panel" hidden>
+  <div class="q-head">
+    <b>导入队列</b>
+    <span id="qCount" class="q-count"></span>
+    <button id="qToggle" type="button" title="折叠 / 展开">−</button>
+  </div>
+  <div id="qList" class="q-list"></div>
+</aside>
+
+<footer class="statusbar">
+  <span class="sdot" id="statusDot"></span>
+  <span id="statusText">正在连接本地服务…</span>
+  <span class="spacer"></span>
+  <span id="dataPath" class="datapath"></span>
+</footer>
+
+<div class="drop-veil" id="dropVeil">
+  <div>
+    <b>松开导入</b>
+    <span>.glb 模型 · .assetbundle 导出（自动转换 GLB） · .p2cm 动作</span>
+  </div>
+</div>
+
+<div id="modalMask" class="modal-mask" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-title" id="modalTitle"></div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-err" id="modalErr"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+<input id="bgmFilePick" type="file" accept=".mp3,.wav,.ogg,.m4a,.aac,.flac,.opus,.weba,audio/*" hidden>
+<script src="js/graph.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

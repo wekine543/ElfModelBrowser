@@ -1,0 +1,33 @@
+# 构建产物
+src/**/bin/
+src/**/obj/
+publish/
+
+# 运行数据（模型库、缩略图、日志、临时文件）
+data/
+publish/data/
+logs/
+*.log
+*.tmp
+*.bak
+
+# 本地测试与临时目录
+_tmp*/
+.pytest_cache/
+
+# Python 缓存（保留 scripts/vendor 下的 .pyd 扩展模块）
+__pycache__/
+*.py[cod]
+!scripts/vendor/**/*.pyd
+
+# WorkBuddy 本地会话与项目记忆
+.workbuddy/
+
+# 编辑器 / 系统文件
+.vs/
+.idea/
+.vscode/
+*.user
+Thumbs.db
+desktop.ini
+.DS_Store
