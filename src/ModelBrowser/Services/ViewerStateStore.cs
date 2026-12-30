@@ -17,6 +17,8 @@ public sealed class ViewerStateData
     public List<ViewerStateItem> States { get; set; } = new();
     public bool Collapsed { get; set; }
     public HairConfig? Hair { get; set; }
+    /// <summary>POSE library id applied when this model loads; empty = model's native rest pose.</summary>
+    public string InitialPoseId { get; set; } = "";
 }
 
 /// <summary>Outcome of pasting copied visibility states onto another model.</summary>
@@ -97,7 +99,8 @@ public sealed class ViewerStateStore
         lock (_gate)
         {
             var path = ModelPath(id);
-            if (clean!.Hidden.Count == 0 && clean.States.Count == 0 && !clean.Collapsed && clean.Hair == null)
+            if (clean!.Hidden.Count == 0 && clean.States.Count == 0 && !clean.Collapsed && clean.Hair == null &&
+                clean.InitialPoseId.Length == 0)
             {
                 if (File.Exists(path)) File.Delete(path);
             }
@@ -118,6 +121,30 @@ public sealed class ViewerStateStore
         }
         _log?.Invoke("cleared viewer state " + id);
         return new ViewerStateData();
+    }
+
+    /// <summary>Save or clear the per-model initial POSE without touching other viewer state.</summary>
+    public ViewerStateData SetInitialPose(string id, string? poseId)
+    {
+        lock (_gate)
+        {
+            var current = Get(id);
+            var clean = (poseId ?? "").Trim();
+            if (clean.Length > 0 && !PoseStore.IsValidId(clean))
+                throw new ArgumentException("初始姿态 id 无效");
+            current.InitialPoseId = clean;
+            var path = ModelPath(id);
+            if (current.Hidden.Count == 0 && current.States.Count == 0 && !current.Collapsed && current.Hair == null &&
+                current.InitialPoseId.Length == 0)
+            {
+                if (File.Exists(path)) File.Delete(path);
+            }
+            else
+            {
+                AtomicFile.WriteJson(path, current);
+            }
+            return current;
+        }
     }
 
     /// <summary>
@@ -196,7 +223,8 @@ public sealed class ViewerStateStore
             {
                 current.States = merged;
                 var path = ModelPath(id);
-                if (merged.Count == 0 && current.Hidden.Count == 0 && !current.Collapsed && current.Hair == null)
+                if (merged.Count == 0 && current.Hidden.Count == 0 && !current.Collapsed && current.Hair == null &&
+                    current.InitialPoseId.Length == 0)
                 {
                     if (File.Exists(path)) File.Delete(path);
                 }
@@ -342,7 +370,8 @@ public sealed class ViewerStateStore
             };
             current.Hair = merged;
             var path = ModelPath(id);
-            if (current.Hidden.Count == 0 && current.States.Count == 0 && !current.Collapsed && current.Hair == null)
+            if (current.Hidden.Count == 0 && current.States.Count == 0 && !current.Collapsed && current.Hair == null &&
+                current.InitialPoseId.Length == 0)
             {
                 if (File.Exists(path)) File.Delete(path);
             }
@@ -393,7 +422,8 @@ public sealed class ViewerStateStore
             Hidden = hidden,
             States = states,
             Collapsed = raw.Collapsed,
-            Hair = raw.Hair == null ? null : HairConfig.Normalize(raw.Hair)
+            Hair = raw.Hair == null ? null : HairConfig.Normalize(raw.Hair),
+            InitialPoseId = PoseStore.IsValidId(raw.InitialPoseId) ? raw.InitialPoseId.Trim() : ""
         };
         return true;
     }

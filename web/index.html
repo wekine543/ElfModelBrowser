@@ -50,14 +50,16 @@
       <h1 id="libTitle">模型库</h1>
       <p id="libSub">正在读取模型库…</p>
     </div>
-    <div class="lib-tabs" id="libTabs" role="tablist" aria-label="模型库与动作库切换">
+    <div class="lib-tabs" id="libTabs" role="tablist" aria-label="模型库、动作库、POSE 库与人物库切换">
       <button type="button" class="on" data-tab="models" role="tab" aria-selected="true">模型 <b id="tabModelCount">0</b></button>
       <button type="button" data-tab="motions" role="tab" aria-selected="false">动作 <b id="tabMotionCount">0</b></button>
+      <button type="button" data-tab="poses" role="tab" aria-selected="false">POSE <b id="tabPoseCount">0</b></button>
       <button type="button" data-tab="characters" role="tab" aria-selected="false">人物 <b id="tabCharCount">0</b></button>
     </div>
   </div>
   <section id="grid" class="cards" aria-live="polite"></section>
   <section id="motionGrid" class="cards motion-cards" aria-live="polite" hidden></section>
+  <section id="poseGrid" class="cards pose-cards" aria-live="polite" hidden></section>
 
   <section id="empty" class="empty-state" hidden>
     <div class="empty-icon">
@@ -81,6 +83,17 @@
     <h2>动作库还是空的</h2>
     <p>把 PersonToCUAMotion 录制的 <b>.p2cm</b> 动作文件拖进窗口，或点击「导入动作…」。动作独立保存在本地 <b>data\motions</b> 文件夹，可在任意旧格式 CUA 模型查看页底部「动作库」中套用。</p>
     <button id="motionPick" class="btn primary" type="button">导入动作…</button>
+  </section>
+
+  <section id="poseEmpty" class="empty-state" hidden>
+    <div class="empty-icon">
+      <svg viewBox="0 0 64 64" width="58" height="58" aria-hidden="true">
+        <circle cx="32" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2.6"/>
+        <path d="M32 23v21M32 29l-14 7M32 29l13-9M32 44l-10 14M32 44l10 14" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </div>
+    <h2>POSE 库还是空的</h2>
+    <p>打开任意旧格式 CUA 模型，播放动作时暂停并点击查看页底部「截取姿态」，即可把这一瞬间存入 POSE 库。之后可以把 POSE 套用到不同人物上查看；在查看页为某个模型「设为初始」后，该模型加载时会用这个 POSE 替代原始的 <b>T-Pose</b>，并自动更新该模型的缩略图。</p>
   </section>
 
   <section id="noMatch" class="empty-state" hidden>
@@ -107,6 +120,7 @@
         <button type="button" id="gzFocus" title="聚焦当前人物及其关系">聚焦</button>
       </div>
       <div id="graphDropHint" class="graph-drop-hint" hidden></div>
+      <aside id="graphModel" class="graph-model" hidden></aside>
       <aside id="graphDetail" class="graph-detail" hidden></aside>
       <div id="graphEmpty" class="graph-empty" hidden></div>
     </div>

@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 namespace ModelBrowser.Services;
 
 public sealed record ThumbnailCaptureResult(bool Ok, string Path, long Bytes, int Width, int Height,
-    long ElapsedMs, string? Browser, string? Error, string? LogTail);
+    long ElapsedMs, string? Browser, string? Error, string? LogTail, string? ProfileJson = null);
 
 /// <summary>
 /// Renders a page in headless Chrome/Edge and captures a screenshot once the page
@@ -50,6 +50,7 @@ public static class ThumbnailService
 
         string? error = null;
         string? logTail = null;
+        string? profileJson = null;
         foreach (var flags in RenderAttempts)
         {
             TryDeleteFile(tmpPng);
@@ -59,6 +60,7 @@ public static class ThumbnailService
                 width, height, timeoutMs, cancellationToken);
             error = one.Error;
             logTail = one.LogTail;
+            if (one.ProfileJson != null) profileJson = one.ProfileJson;
             if (error is null && File.Exists(tmpPng) && new FileInfo(tmpPng).Length > 0) break;
             if (error is null) error = "浏览器没有生成截图文件";
             if (cancellationToken.IsCancellationRequested) break;
@@ -70,7 +72,7 @@ public static class ThumbnailService
         {
             TryDeleteFile(tmpPng);
             return new ThumbnailCaptureResult(false, outputPng, 0, 0, 0, sw.ElapsedMilliseconds, browser,
-                error ?? "浏览器没有生成截图文件", logTail);
+                error ?? "浏览器没有生成截图文件", logTail, profileJson);
         }
 
         try
@@ -81,7 +83,7 @@ public static class ThumbnailService
             TryDeleteFile(tmpPng);
             var (w, h) = ReadPngSize(outputPng);
             return new ThumbnailCaptureResult(true, outputPng, new FileInfo(outputPng).Length,
-                w, h, sw.ElapsedMilliseconds, browser, null, null);
+                w, h, sw.ElapsedMilliseconds, browser, null, null, profileJson);
         }
         catch (Exception ex)
         {
@@ -91,7 +93,7 @@ public static class ThumbnailService
         }
     }
 
-    private static async Task<(string? Error, string? LogTail)> CaptureOnceAsync(
+    private static async Task<(string? Error, string? LogTail, string? ProfileJson)> CaptureOnceAsync(
         string browser, string[] renderFlags, string url, string tmpPng, string profile,
         int width, int height, int timeoutMs, CancellationToken cancellationToken)
     {
@@ -109,6 +111,8 @@ public static class ThumbnailService
                  {
                      "--headless=new", "--no-proxy-server", "--disable-extensions", "--hide-scrollbars",
                      "--force-device-scale-factor=1", "--no-first-run", "--no-default-browser-check",
+                     "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                     "--disable-backgrounding-occluded-windows",
                      "--remote-debugging-port=0", "--remote-allow-origins=*",
                      "--user-data-dir=" + profile,
                      "--window-size=" + width + "," + height,
@@ -124,11 +128,12 @@ public static class ThumbnailService
         proc.ErrorDataReceived += (_, e) => { if (e.Data != null) lock (stderr) stderr.AppendLine(e.Data); };
 
         string? error = null;
+        string? profileJson = null;
         var started = false;
         try
         {
             if (!proc.Start())
-                return ("浏览器进程启动失败", null);
+                return ("浏览器进程启动失败", null, null);
             started = true;
             proc.BeginOutputReadLine();
             proc.BeginErrorReadLine();
@@ -183,6 +188,19 @@ public static class ThumbnailService
                         break;
                     await Task.Delay(40, cts.Token);
                 }
+                try
+                {
+                    var prof = await cdp.SendAsync("Runtime.evaluate", new JsonObject
+                    {
+                        ["expression"] = "window.__MB_THUMB_PROFILE ? JSON.stringify(window.__MB_THUMB_PROFILE) : null",
+                        ["returnByValue"] = true,
+                    }, sessionId, cts.Token);
+                    if (prof.TryGetProperty("result", out var pr) &&
+                        pr.TryGetProperty("value", out var pv) &&
+                        pv.ValueKind == JsonValueKind.String)
+                        profileJson = pv.GetString();
+                }
+                catch { /* profiling must never break capture */ }
 
                 // Let the compositor present the last rendered frame before capture.
                 await cdp.SendAsync("Runtime.evaluate", new JsonObject
@@ -223,7 +241,7 @@ public static class ThumbnailService
                 try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
             }
         }
-        return (error, JoinTail(stdout, stderr));
+        return (error, JoinTail(stdout, stderr), profileJson);
     }
 
     private static async Task<(int Port, string WsPath)> WaitDevToolsAsync(

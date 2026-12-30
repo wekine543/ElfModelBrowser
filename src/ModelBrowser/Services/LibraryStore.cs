@@ -47,6 +47,7 @@ public sealed class ModelSummary
     public GlbInfo? Glb { get; set; }
     public ThumbInfo? Thumbnail { get; set; }
     public bool HasThumbnail { get; set; }
+    public bool HasLod { get; set; }
     public long ThumbVersion { get; set; }
     public bool HasModelLighting { get; set; }
 }
@@ -75,6 +76,7 @@ public sealed class LibraryStore
 
     public string GetModelDir(string id) => Path.Combine(ModelsRoot, id);
     public string GetGlbPath(string id) => Path.Combine(ModelsRoot, id, "model.glb");
+    public string GetLodGlbPath(string id) => Path.Combine(ModelsRoot, id, "model_lod.glb");
     public string GetThumbPath(string id) => Path.Combine(ModelsRoot, id, "thumbnail.png");
     public string GetLightingPath(string id) => Path.Combine(ModelsRoot, id, "lighting.json");
 
@@ -141,6 +143,31 @@ public sealed class LibraryStore
         return GetSummary(id);
     }
 
+    /// <summary>Atomically store a thumbnail rendered by the live viewer (already posed/background composed).</summary>
+    public ModelSummary? SaveThumbnail(string id, byte[] png, int width, int height)
+    {
+        if (!IsValidId(id)) return null;
+        lock (_gate)
+        {
+            var rec = ReadRecord(id);
+            if (rec == null) return null;
+            var dir = GetModelDir(id);
+            var path = GetThumbPath(id);
+            var tmp = path + ".new";
+            File.WriteAllBytes(tmp, png);
+            File.Move(tmp, path, overwrite: true);
+            rec.Thumbnail = new ThumbInfo
+            {
+                File = "thumbnail.png",
+                Width = width,
+                Height = height,
+                GeneratedAt = DateTimeOffset.Now,
+            };
+            WriteRecord(rec);
+        }
+        return GetSummary(id);
+    }
+
     private ModelSummary? BuildSummary(string dir)
     {
         var id = Path.GetFileName(dir);
@@ -189,6 +216,7 @@ public sealed class LibraryStore
                 Glb = glb,
                 Thumbnail = rec.Thumbnail,
                 HasThumbnail = hasThumb,
+                HasLod = File.Exists(Path.Combine(dir, "model_lod.glb")),
                 ThumbVersion = thumbVersion,
                 HasModelLighting = File.Exists(Path.Combine(dir, "lighting.json")),
             };

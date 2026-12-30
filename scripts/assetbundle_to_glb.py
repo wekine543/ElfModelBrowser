@@ -1154,8 +1154,8 @@ def _bgra_to_rgba(rgba):
 
 
 class BundleTextureStore(glbmod.GlbStore):
-    def __init__(self, textures, flip, max_tex=0, keep_tex=None):
-        super().__init__('', flip, max_tex, keep_tex)
+    def __init__(self, textures, flip, max_tex=0, keep_tex=None, tex_caps=None):
+        super().__init__('', flip, max_tex, keep_tex, tex_caps)
         self.textures = textures
         self._decoded = {}
         self._t2d = _load_texture_decoder()
@@ -1238,9 +1238,10 @@ class BundleTextureStore(glbmod.GlbStore):
         if dec is not None:
             try:
                 w, h, rgba = dec
-                if self.max_tex > 0 and idx not in self.keep_tex and (w > self.max_tex or h > self.max_tex):
+                cap = self._cap_for(idx)
+                if cap > 0 and (w > cap or h > cap):
                     ow, oh = w, h
-                    rgba, w, h = glbmod.downscale_rgba(rgba, w, h, self.max_tex)
+                    rgba, w, h = glbmod.downscale_rgba(rgba, w, h, cap)
                     self.notes.append('texture %d resized %dx%d -> %dx%d' % (idx, ow, oh, w, h))
                 res = dict(w=w, h=h, rgba=rgba, name=self.textures[idx]['name'], linear=False)
             except Exception as e:
@@ -1285,7 +1286,7 @@ def convert_bundle(src_path, out_dir, name, mirror=True, tex_flip=True,
                    max_tex_size=0, smooth_edges=True, smooth_levels=1,
                    log=None, progress=None, hair_width_mm=0.45,
                    hair_density=10, hair_points=48,
-                   hair_chains=48, hair_bones=12):
+                   hair_chains=48, hair_bones=12, lod_tex_size=720):
     t0 = time.time()
     log = log or (lambda s: None)
     log('读取资源包: %s' % src_path)
@@ -1299,7 +1300,7 @@ def convert_bundle(src_path, out_dir, name, mirror=True, tex_flip=True,
         hair_density=hair_density, hair_points=hair_points, hair_width_mm=hair_width_mm,
         smooth_edges=smooth_edges, smooth_levels=smooth_levels,
         max_tex_size=max_tex_size, log=log, progress=progress, store=store,
-        hair_chains=hair_chains, hair_bones=hair_bones)
+        hair_chains=hair_chains, hair_bones=hair_bones, lod_tex_size=lod_tex_size)
     res['snapshot'] = snap
     res['info'] = info
     res['elapsed'] = time.time() - t0
@@ -1329,7 +1330,7 @@ def write_report(out_dir, src_path, name, res):
 def run_cli_bundle(bundle_path, out_dir, name, progress_on, mirror=True, tex_flip=True,
                    max_tex_size=0, smooth_edges=True, smooth_levels=1, log=print,
                    hair_width_mm=0.45, hair_density=10, hair_points=48,
-                   hair_chains=48, hair_bones=12):
+                   hair_chains=48, hair_bones=12, lod_tex_size=720):
     """p2c_to_obj.py 的单文件资源包分支入口，输出格式与旧流程一致。"""
     os.makedirs(out_dir, exist_ok=True)
 
@@ -1347,7 +1348,7 @@ def run_cli_bundle(bundle_path, out_dir, name, progress_on, mirror=True, tex_fli
                          smooth_levels=smooth_levels, log=log, progress=prog,
                          hair_width_mm=hair_width_mm, hair_density=hair_density,
                          hair_points=hair_points, hair_chains=hair_chains,
-                         hair_bones=hair_bones)
+                         hair_bones=hair_bones, lod_tex_size=lod_tex_size)
     write_report(out_dir, bundle_path, name, res)
     gc = res['counts']
     log('GLB: %s (%.1f MB) draws=%d verts=%d tris=%d images=%d materials=%d' % (

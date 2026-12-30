@@ -283,7 +283,8 @@ public static class ConverterRunner
             {
                 try
                 {
-                    var glbs = Directory.GetFiles(result.OutputDir, "*.glb", SearchOption.TopDirectoryOnly);
+                    var glbs = Directory.GetFiles(result.OutputDir, "*.glb", SearchOption.TopDirectoryOnly)
+                        .Where(g => !g.EndsWith("_lod.glb", StringComparison.OrdinalIgnoreCase)).ToArray();
                     if (glbs.Length == 0)
                     {
                         result.Error = "转换完成但没有找到 GLB 文件";

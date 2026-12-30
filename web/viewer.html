@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模型查看 - ModelBrowser</title>
 <!--MB_TOKEN-->
+<!--MB_LOD-->
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0e1014; }
   body {
@@ -15,7 +16,7 @@
   }
   #c { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; }
   #hud {
-    position: fixed; left: 18px; top: 14px; z-index: 6;
+    position: fixed; left: 18px; top: 14px; z-index: 10;
     display: flex; align-items: flex-start; gap: 12px;
     pointer-events: none; text-shadow: 0 1px 3px rgba(0,0,0,.7);
   }
@@ -30,6 +31,18 @@
     text-shadow: none;
   }
   #backBtn:hover { background: rgba(60, 90, 150, .5); border-color: rgba(120, 160, 240, .55); color: #fff; }
+  #modelSel {
+    pointer-events: auto; flex: 0 0 auto;
+    margin-top: 1px; height: 30px; max-width: 300px; padding: 0 6px 0 9px;
+    border-radius: 8px; font-size: 12.5px; font-family: inherit; color: #d8e3f5;
+    background: rgba(16, 20, 28, .62); border: 1px solid rgba(140, 165, 205, .24);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    outline: none; cursor: pointer; color-scheme: dark; text-shadow: none;
+    transition: background .15s, border-color .15s;
+  }
+  #modelSel:hover { background-color: rgba(60, 90, 150, .5); border-color: rgba(120, 160, 240, .55); color: #fff; }
+  #modelSel:disabled { opacity: .55; cursor: default; }
+  #modelSel option { background: #1d2432; color: #e8ecf2; }
   #hud .hud-text { min-width: 0; }
   #hud .hud-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
   #hud .name { font-size: 16px; font-weight: 600; letter-spacing: .3px; max-width: 46vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -104,7 +117,43 @@
   #loadVeil.reveal #loadThumb { opacity: 0 !important; transition: opacity .55s ease; }
   #loadVeil.reveal .lv-bg { opacity: 0; transition: opacity .6s ease .04s; }
   #loadVeil.reveal .lv-hint { opacity: 0; transform: translateX(-50%) translateY(4px); transition: opacity .18s ease, transform .18s ease; }
+  #loadVeil.gone { display: none; }
   body.thumb #loadVeil { display: none !important; }
+  /* 查看页内切换模型：冻结旧模型当前画面盖住画布，底部细进度条提示进度，
+     新模型首帧就绪后整层淡出 */
+  #switchFreeze {
+    position: fixed; inset: 0; z-index: 9; pointer-events: none;
+    opacity: 1; transition: opacity .34s ease;
+  }
+  #switchFreeze.out { opacity: 0; }
+  #switchFreeze[hidden] { display: none; }
+  #switchFreeze #freezeCanvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  }
+  #switchFreeze .sf-box {
+    position: absolute; left: 50%; bottom: 38px; transform: translateX(-50%);
+    width: min(320px, 48vw); box-sizing: border-box; padding: 9px 13px 11px;
+    border-radius: 10px; background: rgba(12, 16, 24, .62);
+    border: 1px solid rgba(150, 175, 215, .24);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .38);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  }
+  #switchFreeze .sf-label {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    margin-bottom: 8px; font-size: 12px; letter-spacing: .2px; color: #e4ecfa;
+    white-space: nowrap;
+  }
+  #switchFreeze .sf-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #switchFreeze .sf-pct { flex: 0 0 auto; color: #a9bdd9; font-variant-numeric: tabular-nums; }
+  #switchFreeze .sf-track {
+    height: 3px; border-radius: 2px; overflow: hidden; background: rgba(255, 255, 255, .15);
+  }
+  #switchFreeze .sf-track i {
+    display: block; height: 100%; width: 0;
+    background: linear-gradient(90deg, #5b8fe8, #9cc4ff);
+    transition: width .15s linear;
+  }
+  body.thumb #switchFreeze { display: none !important; }
   #viewToast {
     position: fixed; left: 50%; bottom: 42px; transform: translateX(-50%); z-index: 8;
     padding: 6px 12px; border-radius: 8px; font-size: 12px; color: #e8f0ff;
@@ -447,14 +496,25 @@
   }
   .ab-play:hover { border-color: rgba(120, 160, 240, .55); }
   #animBar .ab-sep { width: 1px; height: 16px; background: rgba(140, 165, 205, .25); margin: 0 2px; }
-  #abExt {
+  .ab-group { display: inline-flex; align-items: center; gap: 7px; min-width: 0; flex-wrap: nowrap; }
+  .ab-select-line { display: contents; }
+  #abExt, #abPose {
     max-width: 240px; background: rgba(20, 26, 36, .9); color: #dfe6f2;
     border: 1px solid rgba(140, 165, 205, .3); border-radius: 8px;
     font-size: 11.5px; padding: 3px 6px; outline: none; cursor: pointer;
   }
-  #abExt:hover:not(:disabled) { border-color: rgba(120, 160, 240, .6); }
-  #abExt:disabled { opacity: .55; cursor: default; }
-  #abExt option, #abExt optgroup { background: #161c27; color: #dfe6f2; }
+  #abExt:hover:not(:disabled), #abPose:hover:not(:disabled) { border-color: rgba(120, 160, 240, .6); }
+  #abExt:disabled, #abPose:disabled { opacity: .55; cursor: default; }
+  #abExt option, #abExt optgroup, #abPose option, #abPose optgroup { background: #161c27; color: #dfe6f2; }
+  #abPose { max-width: 210px; }
+  .ab-pose-capture {
+    border-color: rgba(170, 135, 245, .45); background: rgba(130, 95, 230, .18); color: #e1d2ff;
+  }
+  .ab-pose-capture:hover:not(:disabled) { border-color: rgba(190, 155, 255, .8); background: rgba(140, 105, 240, .3); color: #fff; }
+  .ab-pose-capture:disabled, .ab-pose-default:disabled { opacity: .45; cursor: default; }
+  .ab-pose-default.on {
+    border-color: rgba(95, 215, 165, .6); background: rgba(50, 160, 115, .24); color: #c7f8e2;
+  }
   .ab-bgm {
     display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 300px;
     padding: 2px 6px 2px 8px; border-radius: 999px;
@@ -478,6 +538,33 @@
   body.thumb { background: radial-gradient(115% 85% at 50% 10%, #46506a 0%, #283043 36%, #141821 72%, #0a0c11 100%); }
   body.thumb #hud, body.thumb #hint, body.thumb #matPanel, body.thumb #stateBar,
   body.thumb #animBar { display: none !important; }
+  /* ----------------------------- 关系网模型卡片（只读嵌入） ------------------- */
+  body.embed #hud,
+  body.embed #matPanel,
+  body.embed #hint,
+  body.embed #abPoseCapture,
+  body.embed #abPoseDefault { display: none !important; }
+  body.embed #stateBar {
+    left: 10px; right: 44px; top: 10px; transform: none; max-width: none;
+    justify-content: flex-start; padding: 5px 8px;
+  }
+  body.embed #animBar {
+    left: 8px; right: 8px; bottom: 10px; transform: none; max-width: none;
+    gap: 5px; padding: 5px 6px;
+  }
+  body.embed #abSep { display: none !important; }
+  body.embed #abChips { display: none !important; }
+  body.embed .ab-select-line {
+    display: flex; align-items: center; gap: 5px; flex: 0 0 auto;
+    flex-wrap: nowrap; max-width: 100%;
+  }
+  body.embed #animBar .ab-group { gap: 4px; }
+  body.embed #animBar .ab-label { font-size: 10.5px; }
+  body.embed #abExt { max-width: 148px; padding: 3px 4px; }
+  body.embed #abPose { max-width: 132px; padding: 3px 4px; }
+  body.embed #animBar .ab-sep { margin: 0; }
+  body.embed #viewToast { bottom: 96px; max-width: calc(100% - 24px); white-space: normal; text-align: center; }
+  body.embed .sb-x { display: none !important; }
 </style>
 <script src="/libs/three.min.js"></script>
 <script src="/js/dqs-skinning.js"></script>
@@ -498,8 +585,17 @@
   </div>
 </div>
 
+<div id="switchFreeze" hidden aria-hidden="true">
+  <canvas id="freezeCanvas"></canvas>
+  <div class="sf-box" role="status" aria-live="polite">
+    <div class="sf-label"><span class="sf-name" id="sfName">正在切换模型…</span><span class="sf-pct" id="sfPct"></span></div>
+    <div class="sf-track"><i id="sfBar"></i></div>
+  </div>
+</div>
+
 <div id="hud">
   <a id="backBtn" href="/" title="返回模型库（Esc）">← 模型库</a>
+  <select id="modelSel" disabled title="切换模型（在当前页面直接替换，不返回模型库）"></select>
   <div class="hud-text">
     <div class="hud-title">
       <div class="name" id="hudName">加载中…</div>
@@ -614,7 +710,7 @@
 </aside>
 
 <div id="stateBar" hidden>
-  <span class="sb-label">材质状态</span>
+  <span class="sb-label">状态</span>
   <div id="sbChips"></div>
 </div>
 
@@ -622,9 +718,20 @@
   <span class="ab-label" id="abMainLabel">动作</span>
   <button id="abPlay" type="button" class="ab-play">暂停</button>
   <div id="abChips"></div>
-  <span class="ab-sep" id="abSep"></span>
-  <span class="ab-label" id="abExtLabel">动作库</span>
-  <select id="abExt" title="套用其他旧格式 CUA 模型录制的动作"><option value="">加载中…</option></select>
+  <span class="ab-select-line" id="abSelectLine">
+    <span class="ab-sep" id="abSep"></span>
+    <span class="ab-group" id="abExtWrap">
+      <span class="ab-label" id="abExtLabel">动作库</span>
+      <select id="abExt" title="套用其他旧格式 CUA 模型录制的动作"><option value="">加载中…</option></select>
+    </span>
+    <span class="ab-sep" id="abPoseSep"></span>
+    <span class="ab-group" id="abPoseWrap">
+      <span class="ab-label" id="abPoseLabel">POSE</span>
+      <select id="abPose" title="把 POSE 库中的姿态套用到当前人物，替代原始的 T-Pose"><option value="">加载中…</option></select>
+    </span>
+  </span>
+  <button id="abPoseCapture" type="button" class="ab-play ab-pose-capture" title="暂停当前动作并截取此刻姿态，存入 POSE 库" disabled>截取姿态</button>
+  <button id="abPoseDefault" type="button" class="ab-play ab-pose-default" title="设为当前模型加载时先套用的初始姿态（不影响其他模型），并自动更新该模型缩略图" disabled>设为初始</button>
   <span class="ab-sep" id="bgmSep" hidden></span>
   <span class="ab-bgm" id="bgmBox" hidden title="当前动作绑定的背景音乐">
     <span class="ab-bgm-note" aria-hidden="true">♪</span>

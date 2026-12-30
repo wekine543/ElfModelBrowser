@@ -26,6 +26,7 @@ public sealed class LocalServer : IAsyncDisposable
     private readonly ViewerStateStore _viewerState;
     private readonly MaterialStore _materials;
     private readonly MotionStore _motions;
+    private readonly PoseStore _poses;
     private readonly CharacterStore _characters;
     private readonly CharacterCardStore _cards;
     private readonly ImportService _import;
@@ -58,6 +59,8 @@ public sealed class LocalServer : IAsyncDisposable
         _motions = new MotionStore(_dataRoot, _library, msg => ServerLog("MOTION " + msg));
         try { _motions.MigrateLegacyModels(); }
         catch (Exception ex) { ServerLog("MOTION migrate failed: " + ex.Message); }
+        _poses = new PoseStore(_dataRoot, msg => ServerLog("POSE " + msg));
+        MigrateLegacyInitialPose();
         _characters = new CharacterStore(Path.Combine(_webRoot, "graph", "characters.json"), _dataRoot,
             msg => ServerLog("CHAR " + msg));
         _cards = new CharacterCardStore(Path.Combine(_webRoot, "graph", "cards.json"), _dataRoot,
@@ -825,6 +828,115 @@ public sealed class LocalServer : IAsyncDisposable
                 return;
             }
 
+            // /api/poses — independent POSE library captured from paused playback
+            if (seg.Length >= 2 && seg[1] == "poses")
+            {
+                if (seg.Length == 2)
+                {
+                    if (method != "GET") { await MethodNotAllowedAsync(res); return; }
+                    await WriteJsonAsync(res, 200, new
+                    {
+                        poses = _poses.ListAll(),
+                    });
+                    return;
+                }
+                if (seg.Length == 3 && seg[2] == "capture" && method == "POST")
+                {
+                    var body = await ReadBodyAsync(req, 512 * 1024);
+                    var rec = _poses.CaptureFromJson(body);
+                    await WriteJsonAsync(res, 200, new { ok = true, pose = rec });
+                    return;
+                }
+                var poseId = Uri.UnescapeDataString(seg[2]);
+                if (!PoseStore.IsValidId(poseId))
+                {
+                    await WriteJsonAsync(res, 400, new { error = "姿态 id 无效" });
+                    return;
+                }
+                if (seg.Length == 3 && method == "DELETE")
+                {
+                    var rec = _poses.Get(poseId);
+                    if (rec == null) { await WriteJsonAsync(res, 404, new { error = "姿态不存在" }); return; }
+                    if (!_poses.Delete(poseId, out var delErr))
+                    {
+                        await WriteJsonAsync(res, 500, new { error = delErr });
+                        return;
+                    }
+                    var affected = 0;
+                    foreach (var model in _library.ListAll())
+                    {
+                        if (_viewerState.Get(model.Id).InitialPoseId != poseId) continue;
+                        _viewerState.SetInitialPose(model.Id, "");
+                        affected++;
+                    }
+                    if (affected > 0)
+                        ServerLog("cleared deleted pose " + poseId + " from models=" + affected);
+                    ServerLog("pose deleted to recycle bin " + poseId + " " + rec.Name);
+                    await WriteJsonAsync(res, 200, new
+                    {
+                        ok = true,
+                        id = poseId,
+                        clearedModels = affected,
+                    });
+                    return;
+                }
+                if (seg.Length == 4 && seg[3] == "data" && method == "GET")
+                {
+                    if (_poses.Get(poseId) == null)
+                    {
+                        await WriteJsonAsync(res, 404, new { error = "姿态不存在" });
+                        return;
+                    }
+                    try
+                    {
+                        await WriteJsonAsync(res, 200, _poses.GetPayload(poseId));
+                    }
+                    catch (FileNotFoundException)
+                    {
+                        await WriteJsonAsync(res, 404, new { error = "姿态数据文件不存在" });
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        await WriteJsonAsync(res, 400, new { error = "读取姿态失败：" + ex.Message });
+                    }
+                    return;
+                }
+                if (seg.Length == 4 && seg[3] == "rename" && method == "POST")
+                {
+                    if (_poses.Get(poseId) == null)
+                    {
+                        await WriteJsonAsync(res, 404, new { error = "姿态不存在" });
+                        return;
+                    }
+                    var body = await ReadBodyAsync(req);
+                    string? name = null;
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(body);
+                        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                            doc.RootElement.TryGetProperty("name", out var ne) &&
+                            ne.ValueKind == JsonValueKind.String)
+                            name = ne.GetString();
+                    }
+                    catch (JsonException) { throw new ArgumentException("请求 JSON 格式错误"); }
+                    if (name == null)
+                    {
+                        await WriteJsonAsync(res, 400, new { error = "缺少 name" });
+                        return;
+                    }
+                    var updated = _poses.Rename(poseId, name);
+                    if (updated == null)
+                    {
+                        await WriteJsonAsync(res, 404, new { error = "姿态不存在" });
+                        return;
+                    }
+                    await WriteJsonAsync(res, 200, updated);
+                    return;
+                }
+                await WriteJsonAsync(res, 404, new { error = "接口不存在", path });
+                return;
+            }
+
             // /api/motions — independent motion library (decoupled from models)
             if (seg.Length >= 2 && seg[1] == "motions")
             {
@@ -1168,6 +1280,38 @@ public sealed class LocalServer : IAsyncDisposable
                     return;
                 }
 
+                if (seg.Length == 4 && seg[3] == "initial-pose" && method == "POST")
+                {
+                    if (_library.GetSummary(id) == null) { await NotFoundModelAsync(res); return; }
+                    var body = await ReadBodyAsync(req);
+                    string? poseId = null;
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(body);
+                        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                            doc.RootElement.TryGetProperty("poseId", out var pe))
+                        {
+                            if (pe.ValueKind == JsonValueKind.String) poseId = (pe.GetString() ?? "").Trim();
+                            else if (pe.ValueKind == JsonValueKind.Null) poseId = "";
+                        }
+                    }
+                    catch (JsonException) { throw new ArgumentException("请求 JSON 格式错误"); }
+                    if (poseId == null)
+                    {
+                        await WriteJsonAsync(res, 400, new { error = "缺少 poseId（空字符串表示恢复原始姿态）" });
+                        return;
+                    }
+                    if (poseId.Length > 0 && _poses.Get(poseId) == null)
+                    {
+                        await WriteJsonAsync(res, 404, new { error = "姿态不存在" });
+                        return;
+                    }
+                    var state = _viewerState.SetInitialPose(id, poseId);
+                    ServerLog("model initial pose " + id + " = " + (poseId.Length > 0 ? poseId : "(rest)"));
+                    await WriteJsonAsync(res, 200, new { ok = true, initialPoseId = state.InitialPoseId });
+                    return;
+                }
+
                 if (seg.Length == 4 && seg[3] == "thumb" && method == "GET")
                 {
                     if (_library.GetSummary(id) == null) { await NotFoundModelAsync(res); return; }
@@ -1185,6 +1329,32 @@ public sealed class LocalServer : IAsyncDisposable
                 {
                     var summary = _library.GetSummary(id);
                     if (summary == null) { await NotFoundModelAsync(res); return; }
+                    if (req.ContentLength64 > 0)
+                    {
+                        if (req.ContentLength64 > 8 * 1024 * 1024)
+                        {
+                            await WriteJsonAsync(res, 400, new { error = "缩略图文件过大" });
+                            return;
+                        }
+                        var bytes = await ReadBodyBytesAsync(req, 8 * 1024 * 1024);
+                        if (!TryReadPngSize(bytes, out var width, out var height) || width != 720 || height != 900)
+                        {
+                            await WriteJsonAsync(res, 400, new { error = "缩略图需为 720×900 的 PNG" });
+                            return;
+                        }
+                        var saved = _import.SaveThumbnailFromViewer(id, bytes, width, height);
+                        if (saved == null) { await NotFoundModelAsync(res); return; }
+                        ServerLog("viewer thumbnail upload " + id + " " + width + "x" + height + " " + bytes.Length + "B");
+                        await WriteJsonAsync(res, 200, new
+                        {
+                            ok = true,
+                            uploaded = true,
+                            width,
+                            height,
+                            thumbVersion = saved.ThumbVersion,
+                        });
+                        return;
+                    }
                     var job = _import.RegenerateThumbnail(id);
                     if (job == null) { await NotFoundModelAsync(res); return; }
                     await WriteJsonAsync(res, 200, job);
@@ -1216,11 +1386,13 @@ public sealed class LocalServer : IAsyncDisposable
                     return;
                 }
 
-                if (seg.Length == 5 && seg[3] == "file" && seg[4] == "model.glb" && method == "GET")
+                if (seg.Length == 5 && seg[3] == "file" && (seg[4] == "model.glb" || seg[4] == "model_lod.glb") &&
+                    (method == "GET" || method == "HEAD"))
                 {
-                    var glb = _library.GetGlbPath(id);
+                    var isLod = seg[4] == "model_lod.glb";
+                    var glb = isLod ? _library.GetLodGlbPath(id) : _library.GetGlbPath(id);
                     if (!File.Exists(glb)) { await NotFoundModelAsync(res); return; }
-                    await ServeFileAsync(res, glb, "model/gltf-binary", "no-store");
+                    await ServeFileAsync(res, glb, "model/gltf-binary", "no-store", method == "HEAD");
                     return;
                 }
             }
@@ -1332,6 +1504,34 @@ public sealed class LocalServer : IAsyncDisposable
                 convertMaxTimeoutSec = new[] { 30, 7200 },
             },
         };
+    }
+
+    private void MigrateLegacyInitialPose()
+    {
+        try
+        {
+            var current = AppSettingsStore.Current;
+            var legacy = current.ViewerInitialPoseId;
+            if (string.IsNullOrEmpty(legacy)) return;
+            var copied = 0;
+            if (_poses.Get(legacy) != null)
+            {
+                foreach (var model in _library.ListAll())
+                {
+                    if (_viewerState.Get(model.Id).InitialPoseId.Length > 0) continue;
+                    _viewerState.SetInitialPose(model.Id, legacy);
+                    copied++;
+                }
+            }
+            var next = current.Clone();
+            next.ViewerInitialPoseId = "";
+            AppSettingsStore.Save(next);
+            ServerLog("migrated legacy global initial pose " + legacy + " to models=" + copied + " and cleared it");
+        }
+        catch (Exception ex)
+        {
+            ServerLog("migrate legacy initial pose failed: " + ex.Message);
+        }
     }
 
     private static string RequireString(JsonElement v, string field)
@@ -1522,6 +1722,35 @@ public sealed class LocalServer : IAsyncDisposable
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
+    private static async Task<byte[]> ReadBodyBytesAsync(HttpListenerRequest req, int maxBytes)
+    {
+        if (req.ContentLength64 > maxBytes) throw new ArgumentException("请求体过大");
+        using var ms = new MemoryStream();
+        var buf = new byte[64 * 1024];
+        int n;
+        while ((n = await req.InputStream.ReadAsync(buf, 0, buf.Length)) > 0)
+        {
+            ms.Write(buf, 0, n);
+            if (ms.Length > maxBytes) throw new ArgumentException("请求体过大");
+        }
+        return ms.ToArray();
+    }
+
+    private static bool TryReadPngSize(byte[] data, out int width, out int height)
+    {
+        width = 0;
+        height = 0;
+        if (data.Length < 24) return false;
+        if (data[0] != 0x89 || data[1] != 0x50 || data[2] != 0x4E || data[3] != 0x47 ||
+            data[4] != 0x0D || data[5] != 0x0A || data[6] != 0x1A || data[7] != 0x0A)
+            return false;
+        if (data[12] != (byte)'I' || data[13] != (byte)'H' || data[14] != (byte)'D' || data[15] != (byte)'R')
+            return false;
+        width = (data[16] << 24) | (data[17] << 16) | (data[18] << 8) | data[19];
+        height = (data[20] << 24) | (data[21] << 16) | (data[22] << 8) | data[23];
+        return width > 0 && height > 0;
+    }
+
     private bool IsAuthorized(HttpListenerRequest req)
     {
         var header = req.Headers["X-MB-Token"];
@@ -1563,7 +1792,11 @@ public sealed class LocalServer : IAsyncDisposable
             await WriteJsonAsync(res, 404, new { error = "查看页文件缺失" });
             return;
         }
-        await WriteHtmlAsync(res, await File.ReadAllTextAsync(page, Encoding.UTF8), method == "HEAD");
+        var html = await File.ReadAllTextAsync(page, Encoding.UTF8);
+        var hasLod = File.Exists(_library.GetLodGlbPath(id));
+        html = html.Replace("<!--MB_LOD-->",
+            "<script>window.__MB_HAS_LOD__=" + (hasLod ? "true" : "false") + ";</script>");
+        await WriteHtmlAsync(res, html, method == "HEAD");
     }
 
     private async Task ServeStaticAsync(HttpListenerContext ctx, string path)

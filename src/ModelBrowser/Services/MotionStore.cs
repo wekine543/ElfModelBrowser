@@ -59,7 +59,7 @@ public sealed class MotionStore
     private static readonly string[] BgmExtensions = { ".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus", ".weba" };
 
     /// <summary>Recorded body bones in PersonToCUAMotion channel order (67).</summary>
-    private static readonly string[] CanonicalBones =
+    internal static readonly string[] CanonicalBones =
     {
         "hip", "abdomen", "pelvis", "abdomen2", "lThigh", "rThigh", "chest", "lShin", "rShin",
         "lCollar", "lFoot", "neck", "rCollar", "rFoot", "head", "lShldr", "lToe", "rShldr", "rToe",

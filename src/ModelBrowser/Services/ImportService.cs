@@ -64,6 +64,7 @@ public sealed class ImportService : IAsyncDisposable
     private readonly object _gate = new();
     private readonly List<JobEntry> _entries = new();
     private readonly Dictionary<string, JobEntry> _byId = new();
+    private readonly Dictionary<string, int> _thumbEpoch = new();
     private readonly Channel<string> _importQueue = Channel.CreateUnbounded<string>();
     private readonly Channel<string> _thumbQueue = Channel.CreateUnbounded<string>();
     private readonly CancellationTokenSource _cts = new();
@@ -391,6 +392,25 @@ public sealed class ImportService : IAsyncDisposable
         }
     }
 
+    private int ThumbEpochLocked(string modelId) =>
+        _thumbEpoch.TryGetValue(modelId, out var epoch) ? epoch : 0;
+
+    /// <summary>
+    /// Store a PNG rendered by the already-open viewer. Invalidates any older
+    /// queued/running headless capture so it cannot overwrite this newer image.
+    /// </summary>
+    public ModelSummary? SaveThumbnailFromViewer(string modelId, byte[] png, int width, int height)
+    {
+        lock (_gate)
+        {
+            var saved = _library.SaveThumbnail(modelId, png, width, height);
+            if (saved == null) return null;
+            _thumbEpoch[modelId] = ThumbEpochLocked(modelId) + 1;
+            _log?.Invoke("viewer thumbnail saved " + modelId + " " + width + "x" + height + " " + png.Length + "B");
+            return saved;
+        }
+    }
+
     public bool HasActiveForModel(string modelId)
     {
         lock (_gate)
@@ -594,6 +614,7 @@ public sealed class ImportService : IAsyncDisposable
             Directory.CreateDirectory(dir);
             created = true;
             await CopyAtomicAsync(glbPath, Path.Combine(dir, "model.glb"), ct);
+            await CopyLodAsync(glbPath, dir, ct);
             var name = ModelNameFromFile(job.FileName);
             if (string.IsNullOrWhiteSpace(name)) name = id;
             name = name.Trim();
@@ -722,6 +743,7 @@ public sealed class ImportService : IAsyncDisposable
         {
             var target = _library.GetGlbPath(modelId);
             await CopyAtomicAsync(sourcePath, target, ct);
+            await CopyLodAsync(sourcePath, _library.GetModelDir(modelId), ct);
             rec.Glb = new GlbInfo
             {
                 File = "model.glb",
@@ -827,6 +849,8 @@ public sealed class ImportService : IAsyncDisposable
             return;
         }
         ct.ThrowIfCancellationRequested();
+        int epoch;
+        lock (_gate) epoch = ThumbEpochLocked(modelId);
 
         var url = _baseUrl().TrimEnd('/') + "/view/" + modelId + "?thumb=1&t=" + _token;
         var outPng = _library.GetThumbPath(modelId);
@@ -851,31 +875,56 @@ public sealed class ImportService : IAsyncDisposable
 
         if (res != null && res.Ok)
         {
-            var rec = _library.ReadRecord(modelId);
-            if (rec != null)
-            {
-                rec.Thumbnail = new ThumbInfo
-                {
-                    File = "thumbnail.png",
-                    Width = res.Width,
-                    Height = res.Height,
-                    GeneratedAt = DateTimeOffset.Now,
-                };
-                _library.WriteRecord(rec);
-            }
+            var stale = false;
             lock (_gate)
             {
-                if (_byId.TryGetValue(jobId, out var e))
+                if (ThumbEpochLocked(modelId) != epoch)
                 {
-                    e.Job.Status = "ready";
-                    e.Job.Error = null;
-                    e.Job.Warning = null;
-                    e.Job.Progress = null;
-                    e.Job.UpdatedAt = DateTimeOffset.Now;
-                    e.Job.FinishedAt = DateTimeOffset.Now;
+                    stale = true;
+                    if (_byId.TryGetValue(jobId, out var se))
+                    {
+                        se.Job.Status = "ready";
+                        se.Job.Error = null;
+                        se.Job.Warning = "缩略图已由查看页更新";
+                        se.Job.Progress = null;
+                        se.Job.UpdatedAt = DateTimeOffset.Now;
+                        se.Job.FinishedAt = DateTimeOffset.Now;
+                    }
+                }
+                else
+                {
+                    var rec = _library.ReadRecord(modelId);
+                    if (rec != null)
+                    {
+                        rec.Thumbnail = new ThumbInfo
+                        {
+                            File = "thumbnail.png",
+                            Width = res.Width,
+                            Height = res.Height,
+                            GeneratedAt = DateTimeOffset.Now,
+                        };
+                        _library.WriteRecord(rec);
+                    }
+                    if (_byId.TryGetValue(jobId, out var e))
+                    {
+                        e.Job.Status = "ready";
+                        e.Job.Error = null;
+                        e.Job.Warning = null;
+                        e.Job.Progress = null;
+                        e.Job.UpdatedAt = DateTimeOffset.Now;
+                        e.Job.FinishedAt = DateTimeOffset.Now;
+                    }
                 }
             }
-            _log?.Invoke("thumbnail ok " + modelId + " " + res.Width + "x" + res.Height + " " + res.Bytes + "B " + res.ElapsedMs + "ms");
+            if (stale)
+            {
+                _log?.Invoke("thumbnail stale skipped " + modelId + " (viewer upload was newer)");
+            }
+            else
+            {
+                _log?.Invoke("thumbnail ok " + modelId + " " + res.Width + "x" + res.Height + " " + res.Bytes + "B " +
+                             res.ElapsedMs + "ms" + (string.IsNullOrEmpty(res.ProfileJson) ? "" : " profile=" + res.ProfileJson));
+            }
         }
         else
         {
@@ -994,6 +1043,25 @@ public sealed class ImportService : IAsyncDisposable
         using var sha = SHA256.Create();
         var hash = await sha.ComputeHashAsync(fs, ct);
         return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static string LodSourcePath(string glbPath) =>
+        Path.Combine(Path.GetDirectoryName(glbPath) ?? "",
+            Path.GetFileNameWithoutExtension(glbPath) + "_lod.glb");
+
+    /// <summary>Copies the converter's quick-load LOD GLB next to model.glb when present.</summary>
+    private static async Task CopyLodAsync(string glbPath, string modelDir, CancellationToken ct)
+    {
+        var src = LodSourcePath(glbPath);
+        var dst = Path.Combine(modelDir, "model_lod.glb");
+        if (File.Exists(src))
+        {
+            await CopyAtomicAsync(src, dst, ct);
+        }
+        else if (File.Exists(dst))
+        {
+            try { File.Delete(dst); } catch { /* stale LOD is skipped by the viewer if broken */ }
+        }
     }
 
     private static async Task CopyAtomicAsync(string src, string dst, CancellationToken ct)

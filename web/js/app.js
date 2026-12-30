@@ -21,13 +21,15 @@
       ui.q = typeof saved.q === 'string' ? saved.q : '';
       ui.sort = saved.sort === 'name' || saved.sort === 'size' ? saved.sort : 'imported';
       ui.source = saved.source === 'glb' || saved.source === 'p2c' ? saved.source : 'all';
-      ui.tab = saved.tab === 'motions' ? 'motions' : (saved.tab === 'characters' ? 'characters' : 'models');
+      ui.tab = saved.tab === 'motions' ? 'motions'
+        : (saved.tab === 'poses' ? 'poses' : (saved.tab === 'characters' ? 'characters' : 'models'));
       pendingScroll = typeof saved.scroll === 'number' ? saved.scroll : 0;
     }
   } catch (e) { /* storage blocked */ }
 
   var models = [];
   var motions = [];
+  var poses = [];
   var counts = { all: 0, glb: 0, p2c: 0 };
   var jobs = [];
   var jobsTimer = 0;
@@ -111,7 +113,9 @@
   function syncToolbar() {
     $('search').placeholder = ui.tab === 'motions'
       ? '搜索动作名、来源模型或文件…'
-      : (ui.tab === 'characters' ? '搜索人物、称号、势力或小队…' : '搜索模型名或源文件名…');
+      : (ui.tab === 'poses'
+        ? '搜索 POSE 名、来源模型或动作…'
+        : (ui.tab === 'characters' ? '搜索人物、称号、势力或小队…' : '搜索模型名或源文件名…'));
     $('search').value = ui.tab === 'characters' && window.MBGraph ? window.MBGraph.getQuery() : ui.q;
     $('sort').value = ui.sort;
     var btns = $('sourceFilter').querySelectorAll('button');
@@ -1069,6 +1073,7 @@
 
   function syncTabs() {
     var isMotion = ui.tab === 'motions';
+    var isPose = ui.tab === 'poses';
     var isChar = ui.tab === 'characters';
     var tabs = $('libTabs').querySelectorAll('button[data-tab]');
     for (var i = 0; i < tabs.length; i++) {
@@ -1078,8 +1083,10 @@
     }
     $('tabModelCount').textContent = counts.all || 0;
     $('tabMotionCount').textContent = motions.length || 0;
+    if ($('tabPoseCount')) $('tabPoseCount').textContent = poses.length || 0;
     if ($('tabCharCount')) $('tabCharCount').textContent = window.MBGraph ? String(window.MBGraph.count()) : '0';
     document.body.classList.toggle('motions-mode', isMotion);
+    document.body.classList.toggle('poses-mode', isPose);
     document.body.classList.toggle('characters-mode', isChar);
   }
 
@@ -1451,18 +1458,254 @@
     });
   }
 
+  // ----------------------------------------------------------- POSE library --
+
+  function filteredPoses() {
+    var q = ui.q.trim().toLowerCase();
+    var list = poses.filter(function (p) {
+      if (!q) return true;
+      var hay = ((p.name || '') + '\n' + (p.sourceModelName || '') + '\n' +
+        (p.sourceMotionName || '')).toLowerCase();
+      return hay.indexOf(q) >= 0;
+    });
+    list.sort(function (a, b) {
+      if (ui.sort === 'name') return String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN');
+      return new Date(b.importedAt || 0).getTime() - new Date(a.importedAt || 0).getTime();
+    });
+    return list;
+  }
+
+  function promptRenamePose(p) {
+    var input = null;
+    openModal({
+      title: '重命名 POSE',
+      kind: 'rename-pose',
+      buildBody: function (body) {
+        var label = document.createElement('label');
+        label.className = 'field-label';
+        label.textContent = 'POSE 名称';
+        input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'modal-input';
+        input.maxLength = 120;
+        input.value = p.name || '';
+        input.setAttribute('autocomplete', 'off');
+        body.appendChild(label);
+        body.appendChild(input);
+      },
+      buttons: [
+        { label: '取消', kind: 'ghost', onClick: function (h) { h.close(); } },
+        {
+          label: '保存', kind: 'primary', id: 'poseRenameSave',
+          onClick: function (h) {
+            var name = (input.value || '').trim();
+            if (!name) { setModalError('名称不能为空'); input.focus(); return; }
+            h.setBusy(true);
+            api('/api/poses/' + encodeURIComponent(p.id) + '/rename', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: name })
+            }).then(function (res) {
+              h.setBusy(false);
+              h.close();
+              toast('已重命名为「' + res.name + '」');
+              loadPoses(false);
+            }).catch(function (e) {
+              h.setBusy(false);
+              setModalError(e.message);
+            });
+          }
+        }
+      ],
+      onOpen: function () { if (input) { input.focus(); input.select(); } }
+    });
+  }
+
+  function promptDeletePose(p) {
+    openModal({
+      title: '删除 POSE',
+      kind: 'delete-pose',
+      buildBody: function (body) {
+        var p1 = document.createElement('p');
+        p1.className = 'modal-text';
+        p1.textContent = '将把「' + p.name + '」的整个 POSE 文件夹送入 Windows 回收站，POSE 库和查看页下拉中不再显示。';
+        var p2 = document.createElement('p');
+        p2.className = 'modal-note';
+        p2.textContent = '如果某个模型把它设为加载初始姿态，该模型会恢复原始姿态；其余模型不受影响，回收站里可以找回。';
+        body.appendChild(p1);
+        body.appendChild(p2);
+      },
+      buttons: [
+        { label: '取消', kind: 'ghost', onClick: function (h) { h.close(); } },
+        {
+          label: '送入回收站', kind: 'danger', id: 'poseDeleteConfirm',
+          onClick: function (h) {
+            h.setBusy(true);
+            api('/api/poses/' + encodeURIComponent(p.id), { method: 'DELETE' })
+              .then(function (res) {
+                h.setBusy(false);
+                h.close();
+                toast('已送入回收站');
+                loadPoses(false);
+              })
+              .catch(function (e) {
+                h.setBusy(false);
+                setModalError(e.message);
+              });
+          }
+        }
+      ]
+    });
+  }
+
+  function buildPoseCard(p) {
+    var card = document.createElement('article');
+    card.className = 'card pose-card';
+    card.dataset.poseId = p.id;
+    card.title = (p.name || '') +
+      (p.sourceModelName ? '\n来源模型：' + p.sourceModelName : '') +
+      (p.sourceMotionName ? '\n来源动作：' + p.sourceMotionName : '');
+
+    var cover = document.createElement('div');
+    cover.className = 'pose-cover';
+    cover.innerHTML = '<svg viewBox="0 0 64 64" width="46" height="46" aria-hidden="true">' +
+      '<circle cx="32" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2.2"/>' +
+      '<path d="M32 22v22M32 28l-14 7M32 28l13-9M32 44l-10 14M32 44l10 14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    var tag = document.createElement('span');
+    tag.className = 'motion-dur pose-tag';
+    tag.textContent = 'POSE';
+    cover.appendChild(tag);
+    card.appendChild(cover);
+
+    var actions = document.createElement('div');
+    actions.className = 'card-actions';
+    function actBtn(act, title, cls) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-act', act);
+      btn.title = title;
+      btn.setAttribute('aria-label', title);
+      if (cls) btn.className = cls;
+      btn.innerHTML = ACTION_ICONS[act];
+      btn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (act === 'rename') promptRenamePose(p);
+        else if (act === 'del') promptDeletePose(p);
+      });
+      return btn;
+    }
+    actions.appendChild(actBtn('rename', '重命名 POSE'));
+    actions.appendChild(actBtn('del', '删除（送入回收站）', 'del'));
+    card.appendChild(actions);
+
+    var body = document.createElement('div');
+    body.className = 'card-body';
+    var name = document.createElement('div');
+    name.className = 'card-name';
+    name.textContent = p.name || p.id;
+    body.appendChild(name);
+
+    var meta = document.createElement('div');
+    meta.className = 'card-meta';
+    var badge = document.createElement('span');
+    badge.className = 'src-badge pose';
+    badge.textContent = '姿态截取';
+    meta.appendChild(badge);
+    if (p.sourceTime) {
+      var dot = document.createElement('span');
+      dot.className = 'dot';
+      dot.textContent = '·';
+      meta.appendChild(dot);
+      var st = document.createElement('span');
+      st.textContent = '暂停于 ' + fmtMotionTime(p.sourceTime);
+      meta.appendChild(st);
+    }
+    body.appendChild(meta);
+
+    if (p.sourceMotionName) {
+      var srcMotion = document.createElement('div');
+      srcMotion.className = 'pose-source';
+      srcMotion.textContent = '来源动作：' + p.sourceMotionName;
+      srcMotion.title = p.sourceMotionName;
+      body.appendChild(srcMotion);
+    }
+
+    var meta2 = document.createElement('div');
+    meta2.className = 'card-meta';
+    var src = document.createElement('span');
+    src.textContent = p.sourceModelName ? '来自模型：' + p.sourceModelName : '独立截取';
+    meta2.appendChild(src);
+    var dt = document.createElement('span');
+    dt.textContent = fmtDate(p.importedAt);
+    meta2.appendChild(dt);
+    body.appendChild(meta2);
+
+    card.appendChild(body);
+    return card;
+  }
+
+  function renderPoses() {
+    var list = filteredPoses();
+    var grid = $('poseGrid');
+    grid.innerHTML = '';
+    $('libSub').textContent = poses.length
+      ? '共 ' + poses.length + ' 个 POSE' + (list.length !== poses.length ? ' · 当前显示 ' + list.length + ' 个' : '') +
+        ' · 独立保存在 data\\poses · 在查看页播放动作时暂停并点「截取姿态」入库 · 在查看页对当前模型点「设为初始」并按模型独立保存，同时更新该模型缩略图'
+      : '还没有 POSE';
+
+    if (!poses.length) {
+      $('poseEmpty').hidden = false;
+      return;
+    }
+    if (!list.length) {
+      $('noMatch').hidden = false;
+      return;
+    }
+    grid.hidden = false;
+    var frag = document.createDocumentFragment();
+    list.forEach(function (p) { frag.appendChild(buildPoseCard(p)); });
+    grid.appendChild(frag);
+  }
+
+  function loadPoses(restoreScroll) {
+    return api('/api/poses').then(function (res) {
+      poses = Array.isArray(res.poses) ? res.poses : [];
+      if (ui.tab === 'poses') {
+        render();
+        if (restoreScroll && pendingScroll > 0) {
+          var y = pendingScroll;
+          pendingScroll = 0;
+          requestAnimationFrame(function () { window.scrollTo(0, y); });
+        }
+      } else {
+        syncTabs();
+      }
+    }).catch(function (e) {
+      if (ui.tab === 'poses') $('libSub').textContent = '读取 POSE 库失败：' + e.message;
+    });
+  }
+
   function render() {
     var isMotion = ui.tab === 'motions';
+    var isPose = ui.tab === 'poses';
     var isChar = ui.tab === 'characters';
-    $('libTitle').textContent = isChar ? '人物关系网' : (isMotion ? '动作库' : '模型库');
+    $('libTitle').textContent = isChar ? '人物关系网'
+      : (isMotion ? '动作库' : (isPose ? 'POSE 库' : '模型库'));
     $('grid').hidden = true;
     $('empty').hidden = true;
     $('motionGrid').hidden = true;
     $('motionEmpty').hidden = true;
+    $('poseGrid').hidden = true;
+    $('poseEmpty').hidden = true;
     $('noMatch').hidden = true;
     $('graphView').hidden = true;
-    $('noMatch').querySelector('h2').textContent = isMotion ? '没有匹配的动作' : '没有匹配的模型';
-    $('noMatch').querySelector('p').textContent = isMotion ? '换个关键词试试。' : '换个关键词，或者切回「全部」来源。';
+    $('noMatch').querySelector('h2').textContent = isMotion
+      ? '没有匹配的动作'
+      : (isPose ? '没有匹配的 POSE' : '没有匹配的模型');
+    $('noMatch').querySelector('p').textContent = isMotion || isPose
+      ? '换个关键词试试。'
+      : '换个关键词，或者切回「全部」来源。';
     syncTabs();
     if (isChar) {
       $('libSub').textContent = '常青遮蔽纪元 · 点击人物查看关系，未绑定模型可绑定已有模型或拖入导入';
@@ -1470,7 +1713,8 @@
       return;
     }
     if (window.MBGraph) window.MBGraph.hide();
-    if (isMotion) renderMotions();
+    if (isPose) renderPoses();
+    else if (isMotion) renderMotions();
     else renderModels();
   }
 
@@ -1534,13 +1778,15 @@
     var btn = e.target && e.target.closest ? e.target.closest('button[data-tab]') : null;
     if (!btn) return;
     var rawTab = btn.getAttribute('data-tab');
-    var tab = rawTab === 'motions' ? 'motions' : (rawTab === 'characters' ? 'characters' : 'models');
+    var tab = rawTab === 'motions' ? 'motions'
+      : (rawTab === 'poses' ? 'poses' : (rawTab === 'characters' ? 'characters' : 'models'));
     if (tab === ui.tab) return;
     ui.tab = tab;
     syncToolbar();
     saveUi(false);
     if (tab !== 'characters') window.scrollTo(0, 0);
     render();
+    if (tab === 'poses') loadPoses(false);
   });
 
   var veil = $('dropVeil');
@@ -1763,7 +2009,7 @@
         grid.appendChild(settingField('发丝宽度 mm（0 = 自动）', num('setHairWidth', s.hairWidth, { min: 0, max: 5, step: 0.05 })));
         grid.appendChild(settingField('每簇头发骨骼数（4～32，越大弯曲越细腻；重新导入模型后生效）', num('setHairBonesPerChain', s.hairBonesPerChain, { min: 4, max: 32, step: 1 })));
         grid.appendChild(settingField('头发最多骨链数（8～192，越大相邻发束越独立；重新导入模型后生效）', num('setHairChainsMax', s.hairChainsMax, { min: 8, max: 192, step: 1 })));
-        grid.appendChild(settingField('贴图最大边长（像素，256～8192，越小越省显存）', num('setMaxTexSize', s.maxTexSize, { min: 256, max: 8192, step: 256 })));
+        grid.appendChild(settingField('皮肤贴图最大边长（像素，256～8192；躯干/颈部/脸部保留原图，非皮肤减半）', num('setMaxTexSize', s.maxTexSize, { min: 256, max: 8192, step: 256 })));
         var smoothWrap = document.createElement('div');
         smoothWrap.className = 'set-field';
         smoothWrap.style.gridColumn = '1 / -1';
@@ -1996,12 +2242,14 @@
   syncToolbar();
   loadModels(true);
   loadMotions(true);
+  loadPoses(true);
   refreshJobs();
   setInterval(backgroundPoll, 2000);
   window.addEventListener('pageshow', function (e) {
     if (e.persisted) {
       loadModels(false);
       loadMotions(false);
+      loadPoses(false);
       refreshJobs();
     }
   });

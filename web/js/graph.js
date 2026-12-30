@@ -51,6 +51,7 @@
     edgeActiveG: null,
     detailSig: '',
     detailCharId: '',
+    modelViewer: null,
     cards: {},
     cardsStamp: '',
     cardsLoading: null,
@@ -355,6 +356,10 @@
 
   function updateBindings(bindings) {
     st.bindings = bindings || {};
+    if (st.modelViewer) {
+      var vb = st.bindings[st.modelViewer.charId];
+      if (!vb || vb.modelId !== st.modelViewer.modelId) closeModelViewer();
+    }
     updateNodeBindingsAll();
     updateHud();
     st.detailSig = '';
@@ -1124,6 +1129,7 @@
       renderDetail();
       return;
     }
+    if (st.modelViewer) closeModelViewer();
     st.selected = id;
     applySelectionUI();
     renderDetail();
@@ -1134,6 +1140,7 @@
 
   function selectNone() {
     if (st.selected == null) return;
+    if (st.modelViewer) closeModelViewer();
     st.selected = null;
     applySelectionUI();
     renderDetail();
@@ -1706,12 +1713,42 @@
     panel.scrollTop = scrollTop;
   }
 
+  function closeModelViewer() {
+    var card = $('graphModel');
+    if (card) {
+      card.hidden = true;
+      card.innerHTML = '';
+    }
+    st.modelViewer = null;
+  }
+
   function openModelViewer(c) {
     var b = st.bindings[c.id];
     if (!b) return;
-    saveState();
-    if (cfg.saveBeforeViewer) cfg.saveBeforeViewer();
-    location.href = '/view/' + encodeURIComponent(b.modelId);
+    if (st.selected !== c.id) selectCharacter(c.id, {});
+    var card = $('graphModel');
+    if (!card) return;
+    st.modelViewer = { charId: c.id, modelId: b.modelId };
+    card.innerHTML = '';
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'gm-close';
+    close.id = 'gmClose';
+    close.title = '关闭模型查看';
+    close.setAttribute('aria-label', '关闭模型查看');
+    close.textContent = '×';
+    close.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      closeModelViewer();
+    });
+    var frame = document.createElement('iframe');
+    frame.id = 'gmFrame';
+    frame.title = '模型查看：' + (b.modelName || (b.modelId || ''));
+    frame.setAttribute('allow', 'autoplay');
+    frame.src = '/view/' + encodeURIComponent(b.modelId) + '?embed=1';
+    card.appendChild(close);
+    card.appendChild(frame);
+    card.hidden = false;
   }
 
   function updateSelectedNodeBadge(id) {
@@ -1730,6 +1767,7 @@
       body: JSON.stringify({ modelId: modelId })
     }).then(function (res) {
       if (res && res.binding) st.bindings[c.id] = res.binding;
+      if (st.modelViewer && st.modelViewer.charId === c.id) closeModelViewer();
       modalHandle.close();
       updateSelectedNodeBadge(c.id);
       if (st.selected === c.id) renderDetail();
@@ -1743,6 +1781,7 @@
   function unbindChar(c) {
     cfg.api('/api/characters/' + encodeURIComponent(c.id) + '/bind', { method: 'DELETE' }).then(function () {
       delete st.bindings[c.id];
+      if (st.modelViewer && st.modelViewer.charId === c.id) closeModelViewer();
       updateSelectedNodeBadge(c.id);
       if (st.selected === c.id) renderDetail();
       cfg.toast('已解除「' + (c.cnName || c.name) + '」的模型绑定');
@@ -1985,7 +2024,7 @@
     vp.addEventListener('pointerdown', function (e) {
       if (e.button !== 0) return;
       if (e.target && e.target.closest &&
-        e.target.closest('.graph-detail,.graph-zoom,.graph-hud,.graph-drop-hint,.g-node,.g-faction-label,.g-squad-label,.g-rel-label,button,a,input')) return;
+        e.target.closest('.graph-model,.graph-detail,.graph-zoom,.graph-hud,.graph-drop-hint,.g-node,.g-faction-label,.g-squad-label,.g-rel-label,button,a,input')) return;
       var fid = e.target && e.target.getAttribute ? e.target.getAttribute('data-fid') : null;
       st.drag = { px: e.clientX, py: e.clientY, vx: st.view.x, vy: st.view.y, moved: false, fid: fid };
       try { vp.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
@@ -2022,7 +2061,7 @@
     vp.addEventListener('wheel', function (e) {
       // 侧边栏（人物卡）内滚轮只滚动内容，不缩放关系图
       var t = e.target;
-      if (t && t.closest && t.closest('#graphDetail')) return;
+      if (t && t.closest && t.closest('#graphDetail,#graphModel')) return;
       e.preventDefault();
       var rect = vp.getBoundingClientRect();
       var mx = e.clientX - rect.left, my = e.clientY - rect.top;
@@ -2102,6 +2141,22 @@
       if (!st.active) return;
       if (!st.viewReady) pumpView();
     });
+
+    // 嵌入的模型查看页按 Esc 时只关闭左侧卡片，不导航整个关系网页面。
+    window.addEventListener('message', function (e) {
+      if (e.origin !== location.origin) return;
+      if (!e.data || e.data.type !== 'mb-close-model-viewer') return;
+      var frame = $('gmFrame');
+      if (frame && e.source === frame.contentWindow) closeModelViewer();
+    });
+    window.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || !st.modelViewer || !st.active) return;
+      var mask = $('modalMask');
+      if (mask && !mask.hidden) return;
+      var t = e.target;
+      if (t && t.tagName && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
+      closeModelViewer();
+    });
   }
 
   // ------------------------------------------------------- external API --
@@ -2126,6 +2181,7 @@
   function hide() {
     st.active = false;
     cancelAnim();
+    if (st.modelViewer) closeModelViewer();
     hideSearchResults();
     setDropHover(null);
     saveState();
@@ -2144,6 +2200,9 @@
 
   function onModels(models) {
     st.models = (models || []).slice();
+    if (st.modelViewer && !st.models.some(function (m) { return m && m.id === st.modelViewer.modelId; })) {
+      closeModelViewer();
+    }
     if (st.active && st.selected) {
       st.detailSig = '';
       renderDetail();

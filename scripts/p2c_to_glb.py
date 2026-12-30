@@ -350,15 +350,21 @@ def png_bytes(w, h, bpp, data, flip_rows):
 # Texture store for GLB (PNG bytes, alpha composition)
 # ---------------------------------------------------------------------------
 class GlbStore:
-    def __init__(self, p2c_dir, flip, max_tex=0, keep_tex=None):
+    def __init__(self, p2c_dir, flip, max_tex=0, keep_tex=None, tex_caps=None):
         self.p2c_dir = p2c_dir
         self.flip = flip
         self.max_tex = max_tex or 0
-        self.keep_tex = set(keep_tex or ())  # texture indices kept at full size (skin)
+        self.keep_tex = set(keep_tex or ())  # texture indices kept at full size
+        self.tex_caps = dict(tex_caps or {})  # per-texture caps; missing -> max_tex
         self.raw = {}
         self.images = {}     # cache key -> png bytes (or None)
         self._stats = {}
         self.notes = []
+
+    def _cap_for(self, idx):
+        if idx in self.keep_tex:
+            return 0
+        return self.tex_caps.get(idx, self.max_tex)
 
     def _load(self, idx):
         if idx in self.raw:
@@ -413,9 +419,10 @@ class GlbStore:
                 rgba = bytes(b)
             else:
                 raise ValueError('unsupported texture format %s' % base.TF.get(fmt, fmt))
-            if self.max_tex > 0 and idx not in self.keep_tex and (w > self.max_tex or h > self.max_tex):
+            cap = self._cap_for(idx)
+            if cap > 0 and (w > cap or h > cap):
                 ow, oh = w, h
-                rgba, w, h = downscale_rgba(rgba, w, h, self.max_tex)
+                rgba, w, h = downscale_rgba(rgba, w, h, cap)
                 self.notes.append('texture %d resized %dx%d -> %dx%d' % (idx, ow, oh, w, h))
             t = dict(w=w, h=h, rgba=rgba, name=t0.get('name', ''), linear=t0.get('linear', False))
         except Exception as e:
@@ -483,15 +490,22 @@ class GlbStore:
         self._stats[idx] = res
         return res
 
-    def image_png(self, color_idx, alpha_idx=None, alpha_scale=1.0):
+    def image_png(self, color_idx, alpha_idx=None, alpha_scale=1.0, lod_side=0):
         """PNG bytes for colour texture with optional separate alpha source.
 
         color_idx None -> white RGB; alpha_idx None -> keep colour alpha.
+        lod_side > 0 caps the longer edge (quick-load preview copy).
         Returns (png_bytes, w, h) or (None, 0, 0).
         """
-        key = (color_idx, alpha_idx, round(alpha_scale, 4))
+        lod_side = int(lod_side or 0)
+        key = (color_idx, alpha_idx, round(alpha_scale, 4), lod_side)
         if key in self.images:
             return self.images[key]
+        if lod_side > 0:
+            full = self.image_png(color_idx, alpha_idx, alpha_scale)
+            if full[0] is None or (full[1] <= lod_side and full[2] <= lod_side):
+                self.images[key] = full
+                return full
         res = (None, 0, 0)
         try:
             color = None if color_idx is None or color_idx < 0 else self._load(color_idx)
@@ -524,6 +538,8 @@ class GlbStore:
             else:
                 w, h = color['w'], color['h']
                 rgba = color['rgba']
+            if lod_side > 0 and (w > lod_side or h > lod_side):
+                rgba, w, h = downscale_rgba(rgba, w, h, lod_side)
             png = png_bytes(w, h, 4, rgba, self.flip)
             res = (png, w, h)
         except Exception as e:
@@ -596,6 +612,49 @@ def material_group_hint(name, shader='', hair=False):
             base in skin_names or re.search(r'(^|[_\-])(skin|body)([_\-]|$)', n):
         return '皮肤'
     return '其他'
+
+
+SKIN_KEEP_TEX_NAMES = ('torso', 'neck', 'face')
+
+
+def is_skin_keep_material(name):
+    """Torso / Neck / Face skins keep their original texture resolution."""
+    n = re.sub(r'^m\d+[_-]', '', str(name or ''), flags=re.I).lower()
+    return bool(re.match(r'^(%s)(?:$|[_\-\s.])' % '|'.join(SKIN_KEEP_TEX_NAMES), n))
+
+
+def texture_size_tiers(mats, used_order, max_tex_size):
+    """Per-texture caps for a capped export.
+
+    Torso / Neck / Face skins keep their original sheet, other skin materials
+    cap at max_tex_size and non-skin materials at half that (at least 256px).
+    A texture shared by several materials follows the loosest tier, so a face
+    sheet shared with Lips stays sharp. Returns (keep_tex, tex_caps).
+    """
+    if max_tex_size <= 0:
+        return (), {}
+    nonskin_cap = max(256, int(max_tex_size) // 2)
+    caps = {}
+    for mi in used_order:
+        m = mats[mi]
+        grp = m.get('group') or material_group_hint(m.get('name', ''), m.get('shader', ''))
+        if grp == '皮肤':
+            cap = 0 if is_skin_keep_material(m.get('name', '')) else int(max_tex_size)
+        else:
+            cap = nonskin_cap
+        for entry in m.get('textures') or ():
+            ti = entry[1] if len(entry) > 1 else -1
+            if not isinstance(ti, int) or ti < 0:
+                continue
+            if ti not in caps:
+                caps[ti] = cap
+            elif cap == 0 or caps[ti] == 0:
+                caps[ti] = 0
+            else:
+                caps[ti] = max(caps[ti], cap)
+    keep = tuple(sorted(i for i, c in caps.items() if c <= 0))
+    tex_caps = {i: c for i, c in caps.items() if c > 0}
+    return keep, tex_caps
 
 
 # Eye catch-light shells (EyeReflection / Iris_Reflect ...) are black diffuse
@@ -2050,6 +2109,7 @@ class GlbBuilder:
         self.views = []
         self.accessors = []
         self.images = []
+        self.image_lods = []  # aligned with images: (png, w, h) or None
         self.textures = []
         self.materials = []
         self.samplers = [dict(magFilter=9729, minFilter=9987, wrapS=10497, wrapT=10497)]
@@ -2079,7 +2139,7 @@ class GlbBuilder:
         self.accessors.append(a)
         return len(self.accessors) - 1
 
-    def texture(self, png, w, h, key, name=''):
+    def texture(self, png, w, h, key, name='', lod=None):
         if key in self._image_keys:
             return self._image_keys[key]
         if png is None:
@@ -2087,6 +2147,7 @@ class GlbBuilder:
             return None
         vi = self.add_view(png)
         self.images.append(dict(bufferView=vi, mimeType='image/png', name=name[:64]))
+        self.image_lods.append(lod)
         self.textures.append(dict(source=len(self.images) - 1, sampler=0))
         ti = len(self.textures) - 1
         self._image_keys[key] = ti
@@ -2141,9 +2202,9 @@ class GlbBuilder:
 _WORKER_STORE = None
 
 
-def _pool_init(p2c_dir, flip, max_tex=0, keep_tex=()):
+def _pool_init(p2c_dir, flip, max_tex=0, keep_tex=(), tex_caps=None):
     global _WORKER_STORE
-    _WORKER_STORE = GlbStore(p2c_dir, flip, max_tex, keep_tex)
+    _WORKER_STORE = GlbStore(p2c_dir, flip, max_tex, keep_tex, tex_caps)
 
 
 def _pool_task(task):
@@ -2155,10 +2216,11 @@ def _pool_task(task):
     """
     kind = task[0]
     if kind == 'img':
-        _, color_idx, alpha_idx, alpha_scale = task
+        _, color_idx, alpha_idx, alpha_scale, lod_side = task
         store = _WORKER_STORE
         res = store.image_png(color_idx, alpha_idx, alpha_scale)
-        return task, res, list(store.notes)
+        lod = store.image_png(color_idx, alpha_idx, alpha_scale, lod_side) if lod_side else None
+        return task, (res, lod) if lod_side else res, list(store.notes)
     if kind == 'stats':
         store = _WORKER_STORE
         return task, store.stats(task[1]), list(store.notes)
@@ -2192,7 +2254,8 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
                hair_density=10, hair_points=48, hair_width_mm=0.45,
                smooth_edges=True, smooth_levels=1, max_tex_size=0,
                log=None, progress=None, store=None,
-               hair_chains=HAIR_BONE_CHAINS_MAX, hair_bones=HAIR_BONES_PER_CHAIN):
+               hair_chains=HAIR_BONE_CHAINS_MAX, hair_bones=HAIR_BONES_PER_CHAIN,
+               lod_tex_size=720):
     t0 = time.time()
     hair_chains = max(2, min(256, int(hair_chains)))
     hair_bones = max(2, min(48, int(hair_bones)))
@@ -2201,6 +2264,7 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
     if store is None:
         store = GlbStore(p2c_dir, tex_flip, max_tex_size)
     skin_tex = ()
+    tex_caps = {}
     gb = GlbBuilder()
     meshes = snap['meshes']
     mats = snap['materials']
@@ -2305,22 +2369,16 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
         # 单文件资源包没有头发粒子，用头发网格的线性顶点色均值代替
         hair_tint = [min(1.0, max(0.0, float(c))) for c in snap['hairTint']]
 
-    # Skin keeps its original texture resolution; the size cap only shrinks
-    # everything else (clothes, hair/eyes/makeup, props).
+    # Torso / Neck / Face skins keep their original sheets; other skin textures
+    # cap at max_tex_size, non-skin at half of it. A sheet shared with a kept
+    # skin material follows the looser cap.
     if max_tex_size > 0:
-        keep = set()
-        for mi in used_order:
-            m = mats[mi]
-            grp_hint = m.get('group') or material_group_hint(m.get('name', ''), m.get('shader', ''))
-            if grp_hint != '皮肤':
-                continue
-            for entry in m.get('textures') or ():
-                ti = entry[1] if len(entry) > 1 else -1
-                if isinstance(ti, int) and ti >= 0:
-                    keep.add(ti)
-        if keep:
-            skin_tex = tuple(sorted(keep))
-            store.keep_tex = set(skin_tex)
+        skin_tex, tex_caps = texture_size_tiers(mats, used_order, max_tex_size)
+        store.keep_tex = set(skin_tex)
+        store.tex_caps = dict(tex_caps)
+        if skin_tex:
+            log('贴图尺寸：保留原图 %d 张（Torso/Neck/Face 及共用），皮肤上限 %d，非皮肤上限 %d' % (
+                len(skin_tex), max_tex_size, max(256, max_tex_size // 2)))
 
     # ---- worker pool (texture decode/png, stats, hair) ---------------------
     pool = None
@@ -2357,7 +2415,7 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
             try:
                 if pool is None:
                     pool = ProcessPoolExecutor(max_workers=workers, initializer=_pool_init,
-                                               initargs=(p2c_dir, tex_flip, max_tex_size, skin_tex))
+                                               initargs=(p2c_dir, tex_flip, max_tex_size, skin_tex, tex_caps))
                 futs = {pool.submit(_pool_task, t): i for i, t in enumerate(tasks)}
                 for fut in as_completed(futs):
                     i = futs[fut]
@@ -2410,9 +2468,9 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
             continue
         ct = pl.get('color_tex')
         if ct:
-            jobs.add(('img', ct['color_idx'], ct['alpha_idx'], round(ct['alpha_scale'], 4)))
+            jobs.add(('img', ct['color_idx'], ct['alpha_idx'], round(ct['alpha_scale'], 4), int(lod_tex_size or 0)))
         if pl.get('normal_tex') is not None and pl['normal_tex'] >= 0:
-            jobs.add(('img', pl['normal_tex'], None, 1.0))
+            jobs.add(('img', pl['normal_tex'], None, 1.0, int(lod_tex_size or 0)))
     ndraws = len(snap['draws'])
     nhair = len(snap.get('hair') or [])
     total_units = len(jobs) + ndraws + nhair + 1
@@ -2444,7 +2502,13 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
     def apply_prefetch(task, val, notes):
         add_notes(notes)
         if task[0] == 'img':
-            store.images[(task[1], task[2], round(task[3], 4))] = val
+            c, a, sc, lod_side = task[1], task[2], round(task[3], 4), (task[4] if len(task) > 4 else 0)
+            if lod_side:
+                full, lres = val
+                store.images[(c, a, sc, 0)] = full
+                store.images[(c, a, sc, lod_side)] = lres
+            else:
+                store.images[(c, a, sc, 0)] = val
             if task not in emitted_jobs:
                 emitted_jobs.add(task)
                 tick('GLB 贴图')
@@ -2453,7 +2517,9 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
 
     def seq_prefetch(task):
         if task[0] == 'img':
-            apply_prefetch(task, store.image_png(task[1], task[2], task[3]), [])
+            store.image_png(task[1], task[2], task[3])
+            if len(task) > 4 and task[4]:
+                store.image_png(task[1], task[2], task[3], task[4])
         else:
             _, hi, h, mt, me, density, points, width_m, m_, hchains, hbones = task
             res = _build_hair_blob(h, hi, mt, me, density, points, width_m, m_,
@@ -2474,12 +2540,14 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
             return None
         ct = None
         ntex = None
+        lod_side = int(lod_tex_size or 0)
         if plan.get('color_tex'):
             args = plan['color_tex']
             jk = ('img', args['color_idx'], args['alpha_idx'], round(args['alpha_scale'], 4))
             png, w, h = store.image_png(args['color_idx'], args['alpha_idx'], args['alpha_scale'])
             if png is not None:
-                ct = gb.texture(png, w, h, jk, m['name'])
+                lod = store.image_png(args['color_idx'], args['alpha_idx'], args['alpha_scale'], lod_side) if lod_side else None
+                ct = gb.texture(png, w, h, jk, m['name'], lod=lod)
             if jk not in emitted_jobs:
                 emitted_jobs.add(jk)
                 tick('GLB 贴图')
@@ -2487,7 +2555,8 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
             jk = ('img', plan['normal_tex'], None, 1.0)
             png, w, h = store.image_png(plan['normal_tex'], None, 1.0)
             if png is not None:
-                ntex = gb.texture(png, w, h, jk, m['name'] + '_N')
+                lod = store.image_png(plan['normal_tex'], None, 1.0, lod_side) if lod_side else None
+                ntex = gb.texture(png, w, h, jk, m['name'] + '_N', lod=lod)
             if jk not in emitted_jobs:
                 emitted_jobs.add(jk)
                 tick('GLB 贴图')
@@ -2851,13 +2920,65 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
         f.write(struct.pack('<I4s', len(binc) + len(bpad), b'BIN\x00'))
         f.write(binc)
         f.write(bpad)
+
+    # Quick-load preview GLB: same geometry/materials/textures, every image
+    # swapped for its LOD-sized PNG so the viewer can paint the model early
+    # and upgrade textures from the full GLB afterwards.
+    lod_path = None
+    lod_size = 0
+    if lod_tex_size > 0 and gb.images:
+        repl = {}
+        for i, img in enumerate(gb.images):
+            lod = gb.image_lods[i] if i < len(gb.image_lods) else None
+            if lod and lod[0]:
+                repl[img['bufferView']] = lod[0]
+        if repl:
+            lod_path = os.path.splitext(out_path)[0] + '_lod.glb'
+            new_blob = bytearray()
+            new_views = []
+            for vi, v in enumerate(gb.views):
+                pad = (-len(new_blob)) & 3
+                if pad:
+                    new_blob += b'\x00' * pad
+                off = len(new_blob)
+                nv = dict(v)
+                if vi in repl:
+                    data = repl[vi]
+                else:
+                    o = v.get('byteOffset', 0)
+                    data = gb.blob[o:o + v['byteLength']]
+                new_blob += data
+                nv['byteOffset'] = off
+                nv['byteLength'] = len(data)
+                new_views.append(nv)
+            lod_gltf = dict(gltf)
+            lod_gltf['bufferViews'] = new_views
+            lod_gltf['buffers'] = [dict(byteLength=len(new_blob))]
+            lod_js = json.dumps(lod_gltf, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            lod_js += b' ' * ((-len(lod_js)) & 3)
+            lod_binc = bytes(new_blob)
+            lod_bpad = b''
+            if len(lod_binc) & 3:
+                lod_bpad = b'\x00' * (4 - (len(lod_binc) & 3))
+            lod_total = 12 + 8 + len(lod_js) + 8 + len(lod_binc) + len(lod_bpad)
+            with open(lod_path, 'wb') as f:
+                f.write(struct.pack('<4sII', b'glTF', 2, lod_total))
+                f.write(struct.pack('<I4s', len(lod_js), b'JSON'))
+                f.write(lod_js)
+                f.write(struct.pack('<I4s', len(lod_binc) + len(lod_bpad), b'BIN\x00'))
+                f.write(lod_binc)
+                f.write(lod_bpad)
+            lod_size = lod_total
+            log('LOD GLB: %.1f MB (贴图 %d 张，长边 ≤ %d px)' % (
+                lod_total / 1048576.0, len(repl), lod_tex_size))
     tick('GLB 完成')
     log('GLB written: %.1f MB, %d draws, %d verts, %d tris (+%d hair tris)%s in %.1fs' % (
         total / 1048576.0, counts['draws'], counts['verts'], counts['tris'], counts['hair_tris'],
         (' , %d animations' % counts['animations']) if counts.get('animations') else '',
         time.time() - t0))
     return dict(counts=counts, warnings=warnings, notes=store.notes, hair=hair_stats,
-                size=total, materials=len(gb.materials), images=len(gb.images))
+                size=total, materials=len(gb.materials), images=len(gb.images),
+                lod_path=lod_path, lod_size=lod_size, lod_tex=lod_tex_size)
 
 
 

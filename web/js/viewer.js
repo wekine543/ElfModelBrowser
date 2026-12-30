@@ -3,6 +3,17 @@
 
   var params = new URLSearchParams(location.search);
   var isThumb = params.get('thumb') === '1';
+  // Embedded read-only card used by the character graph: hide editing
+  // controls while keeping state/motion/POSE viewing.
+  var isEmbed = params.get('embed') === '1';
+  var thumbProfile = isThumb ? { startMs: Math.round(performance.now()), marks: {} } : null;
+  function thumbMark(name) {
+    if (thumbProfile) thumbProfile.marks[name] = Math.round(performance.now() - thumbProfile.startMs);
+  }
+  if (thumbProfile) window.__MB_THUMB_PROFILE = thumbProfile;
+  // 720p texture LOD is sufficient for the 720x900 thumbnail (and avoids
+  // decoding/uploading full-resolution textures that are downscaled anyway).
+  var hasLod = window.__MB_HAS_LOD__ === true;
   window.__MB_DQS = params.get('dqs') !== '0';
   var hairFreeze = params.get('hairfreeze') === '1';
   var hairWorkerAllowed = params.get('hairworker') !== '0';
@@ -18,6 +29,7 @@
   var pathMatch = location.pathname.match(/^\/view\/([^\/]+)\/?$/);
   var modelId = pathMatch ? decodeURIComponent(pathMatch[1]) : (params.get('id') || '');
   if (isThumb) document.body.classList.add('thumb');
+  if (isEmbed) document.body.classList.add('embed');
 
   var $ = function (id) { return document.getElementById(id); };
   var ID_RX = /^\d{8}-\d{6}-[0-9a-f]{4}$/;
@@ -40,23 +52,34 @@
 
   // ---- loading veil --------------------------------------------------------
   // 对齐后的缩略图作为半透明遮罩 + 纯色/渐变底色与等待提示，模型首帧渲染后淡出。
+  // 仅用于首次进入查看页；页面内切换模型走下面的冻结画面衔接层。
   var loadVeil = null;
   var veilThumb = null;
   var veilRevealed = false;
+  var veilGoneTimer = 0;
+  var veilFitScale = 1;
+  function setVeilThumb(id) {
+    if (!veilThumb) return;
+    veilFitScale = 1;
+    veilThumb.classList.remove('in');
+    veilThumb.style.display = '';
+    veilThumb.style.transform = 'translate(-50%, -50%) scale(1.045)';
+    veilThumb.src = '/api/models/' + encodeURIComponent(id) + '/thumb?t=' + encodeURIComponent(token) +
+      '&r=' + Date.now();
+  }
   if (!isThumb) {
     loadVeil = $('loadVeil');
     veilThumb = $('loadThumb');
-    var veilThumbUrl = '/api/models/' + encodeURIComponent(modelId) + '/thumb?t=' + encodeURIComponent(token);
     var hideVeilImgs = function () {
       if (veilThumb) veilThumb.style.display = 'none';
     };
     if (veilThumb) {
       veilThumb.addEventListener('load', function () {
         veilThumb.classList.add('in');
-        veilThumb.style.transform = 'translate(-50%, -50%) scale(1)';
+        veilThumb.style.transform = 'translate(-50%, -50%) scale(' + (veilFitScale || 1) + ')';
       });
       veilThumb.addEventListener('error', hideVeilImgs);
-      veilThumb.src = veilThumbUrl;
+      setVeilThumb(modelId);
     }
   }
   function veilProgress(pct, label) {
@@ -86,12 +109,20 @@
     if (isThumb || veilRevealed) return;
     veilRevealed = true;
     controls.enabled = true;
+    if (window.__MB_SWITCH && !window.__MB_SWITCH.revealedMs) {
+      window.__MB_SWITCH.revealedMs = Math.round(performance.now() - window.__MB_SWITCH.startMs);
+    }
+    if (lodUpgrade) scheduleLodSwap();
+    if (freezeActive) { revealSwitchFreeze(); return; }
     if (!loadVeil) return;
     loadVeil.classList.add('reveal');
-    var el = loadVeil;
-    loadVeil = null;
-    setTimeout(function () {
-      if (el && el.parentNode) el.parentNode.removeChild(el);
+    if (veilGoneTimer) clearTimeout(veilGoneTimer);
+    veilGoneTimer = setTimeout(function () {
+      veilGoneTimer = 0;
+      if (!loadVeil) return;
+      // Hide the node completely so the transparent overlay does not sit over the canvas.
+      loadVeil.classList.remove('reveal');
+      loadVeil.classList.add('gone');
     }, 720);
   }
   function applyVeilBackground(color) {
@@ -106,6 +137,73 @@
       v.style.removeProperty('--lv-bg');
       v.classList.remove('has-bg');
     }
+  }
+
+  // ---- in-page model switch bridge -----------------------------------------
+  // 切换模型时旧模型立即释放，先把当前画面冻结成覆盖层，底部显示细进度条；
+  // 新模型首帧渲染后整层淡出，避免用缩略图遮罩和空屏衔接。
+  var freezeActive = false;
+  var freezeGoneTimer = 0;
+  function freezeSnapshot() {
+    var fc = $('freezeCanvas');
+    var src = renderer && renderer.domElement;
+    if (!fc || !src || !src.width || !src.height) return false;
+    fc.width = src.width;
+    fc.height = src.height;
+    try {
+      var cx = fc.getContext('2d');
+      cx.clearRect(0, 0, fc.width, fc.height);
+      cx.drawImage(src, 0, 0);
+      return true;
+    } catch (e) { return false; }
+  }
+  function freezeProgress(pct, label) {
+    if (isThumb) return;
+    var nm = $('sfName'), pctEl = $('sfPct'), bar = $('sfBar');
+    if (nm && label) nm.textContent = label;
+    if (pct != null && bar) {
+      var v = Math.max(0, Math.min(100, pct));
+      bar.style.width = v + '%';
+      if (pctEl) pctEl.textContent = Math.round(v) + '%';
+    }
+  }
+  function armSwitchFreeze(label) {
+    if (isThumb) return;
+    veilRevealed = false;
+    if (loadVeil) {
+      if (veilGoneTimer) { clearTimeout(veilGoneTimer); veilGoneTimer = 0; }
+      loadVeil.classList.remove('reveal');
+      loadVeil.classList.add('gone');
+    }
+    var fz = $('switchFreeze');
+    if (!fz) return;
+    if (!freezeActive) {
+      // Copy the outgoing page background so the frozen frame is opaque and
+      // covers the panels/toasts that are being rebuilt underneath.
+      var bg = '';
+      try { bg = window.getComputedStyle(document.body).background; } catch (e) { bg = ''; }
+      fz.style.background = bg || '#12151b';
+      freezeSnapshot();
+      freezeActive = true;
+    }
+    if (freezeGoneTimer) { clearTimeout(freezeGoneTimer); freezeGoneTimer = 0; }
+    fz.classList.remove('out');
+    fz.hidden = false;
+    freezeProgress(0, label || '正在切换模型…');
+  }
+  function revealSwitchFreeze() {
+    if (!freezeActive) return;
+    freezeActive = false;
+    var fz = $('switchFreeze');
+    if (!fz) return;
+    fz.classList.add('out');
+    if (freezeGoneTimer) clearTimeout(freezeGoneTimer);
+    freezeGoneTimer = setTimeout(function () {
+      freezeGoneTimer = 0;
+      if (fz.classList.contains('out')) fz.hidden = true;
+      var fc = $('freezeCanvas');
+      if (fc) { fc.width = 0; fc.height = 0; }
+    }, 380);
   }
 
   function api(path, opts) {
@@ -142,11 +240,12 @@
   function flushViewerCfg() {
     saveTimer = 0;
     try { localStorage.setItem(UI_KEY, JSON.stringify(viewerCfg)); } catch (e) { /* ignore */ }
-    if (isThumb) return;
+    if (isThumb || isEmbed) return;
     var payload = {
       hidden: [],
       states: (viewerCfg.states && viewerCfg.states[modelId]) || [],
-      collapsed: !!viewerCfg.collapsed
+      collapsed: !!viewerCfg.collapsed,
+      initialPoseId: initialPoseId || ''
     };
     if (hairSystem) payload.hair = hairCfg;
     api('/api/models/' + encodeURIComponent(modelId) + '/viewer-state', {
@@ -229,7 +328,14 @@
     tex.dispose();
     return env;
   }
-  scene.environment = buildEnvironment();
+  // PMREM environment is built on demand once the model request has started,
+  // so its setup overlaps the GLB download instead of delaying it.
+  var envBuilt = false;
+  function ensureEnvironment() {
+    if (envBuilt) return;
+    envBuilt = true;
+    scene.environment = buildEnvironment();
+  }
 
   // ---- four-point studio rig: key + fill + back rim + top ----------------
   var keyLight = new THREE.DirectionalLight(0xfff0dc, 2.05);
@@ -318,6 +424,7 @@
   var animClips = null;
   var animLabels = [];
   var animBgms = [];
+  var animMotionIds = [];
   var bgmAudio = null;
   var bgmUrl = '';
   var bgmBlocked = false;
@@ -332,6 +439,14 @@
   var extMotions = null;
   var extMotionCache = {};
   var extMotionPending = false;
+  var extPoses = null;
+  var extPosePending = false;
+  var posePayloadCache = {};
+  var initialPoseId = '';
+  var appliedPoseId = '';
+  var poseCaptureBusy = false;
+  var pendingInitialPoseId = '';
+  var poseInitialBusy = false;
 
   var MOTION_CENTER = { hip: 1, pelvis: 1, abdomen: 1, abdomen2: 1, chest: 1, neck: 1, head: 1 };
   var MOTION_LIMB = {
@@ -1715,7 +1830,7 @@
 
   function setupHairSystem(gltf) {
     clearHairSystem();
-    if (!model || isThumb) return;
+    if (!model) return;
     var mbHair = null;
     try {
       var json = gltf && gltf.parser && gltf.parser.json;
@@ -1739,6 +1854,12 @@
     if (!built || !built.cols.length) return;
     var headRestP = headRec.restP.clone();
     var headRestQ = headRec.restQ.clone();
+    // One traversal builds the name lookup for all hair joints; repeated
+    // getObjectByName() calls over 6000+ bones are O(nodes * bones).
+    var nodeByName = {};
+    model.traverse(function (o) {
+      if (o && o.name && nodeByName[o.name] === undefined) nodeByName[o.name] = o;
+    });
     var chains = [];
     var sysCount = {};
     for (var ci = 0; ci < mbHair.chains.length; ci++) {
@@ -1757,7 +1878,7 @@
       var pfx2 = 'hair' + sys2 + '_c' + ('0' + chId).slice(-2) + '_b';
       for (var k = 0; k < joints.length; k++) {
         rest.push(new THREE.Vector3(joints[k][0], joints[k][1], joints[k][2]));
-        var bobj = model.getObjectByName(pfx3 + k) || model.getObjectByName(pfx2 + k);
+        var bobj = nodeByName[pfx3 + k] || nodeByName[pfx2 + k];
         chBones.push(bobj || null);
       }
       var seg = [];
@@ -1897,13 +2018,15 @@
       invHeadRestQ: headRestQ.clone().invert()
     };
     if (params.get('debug') === 'hair') window.__MB_HAIR = hairSystem;
-    if ($('hpRow')) $('hpRow').hidden = false;
-    if ($('hpOn')) $('hpOn').checked = hairPhysicsOn;
-    syncHairCfgUi();
-    syncHairWorkerUi();
-    setupHairBoneDriver();
+    if (!isThumb) {
+      if ($('hpRow')) $('hpRow').hidden = false;
+      if ($('hpOn')) $('hpOn').checked = hairPhysicsOn;
+      syncHairCfgUi();
+      syncHairWorkerUi();
+      setupHairBoneDriver();
+    }
     resetHairToHead();
-    startHairWorkers();
+    if (!isThumb) startHairWorkers();
   }
 
   // Refresh head delta, anchor-bone deltas and collider endpoints from the
@@ -1946,7 +2069,9 @@
         ch.cur[j].copy(_hv2);
         ch.prev[j].copy(_hv2);
       }
-      hairProjectChain(hs, ch);
+      // With hair physics off the authored rest shape just follows the head:
+      // colliders (and the head/body radius sliders) must not deform it.
+      if (hairPhysicsOn) hairProjectChain(hs, ch);
     }
     writeHairBones();
     if (hairPhysicsOn && hairWorkerState && hairWorkerState.active) {
@@ -2288,6 +2413,7 @@
   // Volume is a machine-wide preference in app settings; localStorage keeps
   // the value for the first frames and when the server cannot be reached.
   function persistBgmVolume() {
+    if (isEmbed) return;
     var pct = Math.round(bgmVolume * 100);
     if (pct === bgmVolSavedPct) return;
     bgmVolSavedPct = pct;
@@ -2481,6 +2607,7 @@
   function clearAnimations() {
     stopBgm(true);
     animBgms = [];
+    animMotionIds = [];
     if (animMixer) animMixer.stopAllAction();
     animMixer = null;
     animAction = null;
@@ -2494,6 +2621,13 @@
     extMotions = null;
     extMotionCache = {};
     extMotionPending = false;
+    extPoses = null;
+    extPosePending = false;
+    poseCaptureBusy = false;
+    poseInitialBusy = false;
+    poseCaptureSeq++;
+    appliedPoseId = '';
+    pendingInitialPoseId = '';
     clearHairSystem();
     var bar = $('animBar');
     if (bar) bar.hidden = true;
@@ -2505,12 +2639,22 @@
       sel.innerHTML = '';
       sel.disabled = true;
     }
+    var poseSel = $('abPose');
+    if (poseSel) {
+      poseSel.onchange = null;
+      poseSel.innerHTML = '';
+      poseSel.disabled = true;
+    }
+    var poseCap = $('abPoseCapture');
+    if (poseCap) { poseCap.disabled = true; poseCap.textContent = '截取姿态'; }
+    var poseDef = $('abPoseDefault');
+    if (poseDef) { poseDef.disabled = true; poseDef.classList.remove('on'); poseDef.textContent = '设为初始'; }
   }
 
   function updateAnimBar() {
     var items = $('abChips') ? $('abChips').querySelectorAll('.ab-item') : [];
     for (var i = 0; i < items.length; i++) {
-      items[i].classList.toggle('active', i === animClipIndex);
+      items[i].classList.toggle('active', !appliedPoseId && i === animClipIndex);
     }
     var play = $('abPlay');
     if (play) play.textContent = animPlaying ? '暂停' : '播放';
@@ -2526,7 +2670,7 @@
       var mel = $(mainIds[i]);
       if (mel) mel.style.display = hasClips ? '' : 'none';
     }
-    var extIds = ['abSep', 'abExtLabel', 'abExt'];
+    var extIds = ['abSelectLine', 'abPoseCapture', 'abPoseDefault'];
     for (var j = 0; j < extIds.length; j++) {
       var eel = $(extIds[j]);
       if (eel) eel.style.display = hasRig ? '' : 'none';
@@ -2538,6 +2682,13 @@
     var chips = $('abChips');
     if (!chips) return;
     chips.innerHTML = '';
+    // The embedded model card is view-only: replaying or switching motions
+    // must not accumulate shortcut buttons that cover the model viewport.
+    if (isEmbed) {
+      chips.hidden = true;
+      return;
+    }
+    chips.hidden = false;
     if (!animClips) return;
     animClips.forEach(function (clip, i) {
       var item = document.createElement('span');
@@ -2554,6 +2705,11 @@
 
   function selectAnimClip(i) {
     if (!animMixer || !animClips || i < 0 || i >= animClips.length) return;
+    if (appliedPoseId) {
+      appliedPoseId = '';
+      var poseSel = $('abPose');
+      if (poseSel) poseSel.value = '';
+    }
     if (animAction) animAction.stop();
     animClipIndex = i;
     animAction = animMixer.clipAction(animClips[i]);
@@ -2565,15 +2721,20 @@
     animPlaying = true;
     animMixer.setTime(0);
     updateAnimBar();
+    syncPoseBar();
     applyBgmForClip(true);
   }
 
   function toggleAnimPlay() {
-    if (!animAction) return;
+    if (!animAction) {
+      if (animClips && animClipIndex >= 0) selectAnimClip(animClipIndex);
+      return;
+    }
     animPlaying = !animPlaying;
     animAction.paused = !animPlaying;
     if (animPlaying && animMixer) animMixer.update(0);
     updateAnimBar();
+    syncPoseBar();
     if (animPlaying) playBgmNow();
     else if (bgmAudio) { try { bgmAudio.pause(); } catch (e) { /* ignore */ } }
   }
@@ -2614,7 +2775,7 @@
       var p = obj.position.clone();
       var q = obj.quaternion.clone();
       var s = obj.scale.clone();
-      rest[nm] = { p: p, q: q, s: s };
+      rest[nm] = { p: p, q: q, s: s, obj: obj };
       restM4[nm] = new THREE.Matrix4().compose(p, q, s);
     }
     if (!rest.hip) return { hasSkin: true, rig: null };
@@ -2645,6 +2806,7 @@
       animClips.push(entry.clip);
       animLabels.push(entry.label);
       animBgms.push(entry.bgm || null);
+      animMotionIds.push(entry.motionId || null);
       idx = animClips.length - 1;
     } else if (entry.bgm) {
       animBgms[idx] = entry.bgm;
@@ -2795,7 +2957,12 @@
     }
     var title = data.name || (info && info.name) || '动作';
     var label = (info && info.sourceModelName ? info.sourceModelName + ' · ' : '') + title;
-    return { clip: new THREE.AnimationClip(label, tLast, tracks), label: label, bgm: bgmFromMotionRecord(info) };
+    return {
+      clip: new THREE.AnimationClip(label, tLast, tracks),
+      label: label,
+      bgm: bgmFromMotionRecord(info),
+      motionId: (info && info.id) || null
+    };
   }
 
   function onExtMotionChange() {
@@ -2912,6 +3079,496 @@
     });
   }
 
+  // ---- POSE library: capture paused playback, retarget, initial pose -------
+  var poseCaptureSeq = 0;
+
+  function findExtPose(id) {
+    if (!extPoses) return null;
+    for (var i = 0; i < extPoses.length; i++) {
+      if (extPoses[i].id === id) return extPoses[i];
+    }
+    return null;
+  }
+
+  // A POSE is one frozen frame. Reuse the motion retargeter with two identical
+  // keyframes, then copy only the first frame onto the skeleton. This keeps
+  // POSE and motion playback on exactly the same world-rotation/+FK path.
+  function applyPoseSnapshot(data, info) {
+    if (!rigState || !rigState.rig)
+      throw new Error('当前模型缺少骨骼信息，请重新导入旧格式 CUA 模型');
+    if (!data || !data.bones) throw new Error('姿态数据为空');
+    // Expand the single snapshot to the two identical keyframes expected by
+    // the motion retargeter.
+    var twoFrameBones = {};
+    for (var bn in data.bones) {
+      if (!Object.prototype.hasOwnProperty.call(data.bones, bn)) continue;
+      var srcBone = data.bones[bn] || {};
+      if (!srcBone.rot || srcBone.rot.length !== 4) continue;
+      var two = { rot: srcBone.rot.concat(srcBone.rot) };
+      if (srcBone.pos && srcBone.pos.length === 3) two.pos = srcBone.pos.concat(srcBone.pos);
+      twoFrameBones[bn] = two;
+    }
+    var motionLike = {
+      name: data.name || (info && info.name) || 'POSE',
+      restHip: data.restHip || [0, 0, 0],
+      bones: twoFrameBones,
+      times: [0, 1]
+    };
+    var entry = buildExternalMotionClip(motionLike, info || {});
+    if (animMixer) animMixer.stopAllAction();
+    animAction = null;
+    animPlaying = false;
+    stopBgm(true);
+    var rig = rigState.rig;
+    var tracks = entry.clip && entry.clip.tracks ? entry.clip.tracks : [];
+    for (var i = 0; i < tracks.length; i++) {
+      var tr = tracks[i];
+      var dot = tr.name.lastIndexOf('.');
+      if (dot <= 0) continue;
+      var bn = tr.name.slice(0, dot);
+      var prop = tr.name.slice(dot + 1);
+      var ro = rig.rest[bn];
+      var obj = (ro && ro.obj) || (model && model.getObjectByName(bn));
+      if (!obj || !tr.values || tr.values.length < (prop === 'quaternion' ? 4 : 3)) continue;
+      if (prop === 'position') {
+        obj.position.set(tr.values[0], tr.values[1], tr.values[2]);
+      } else if (prop === 'quaternion') {
+        obj.quaternion.set(tr.values[0], tr.values[1], tr.values[2], tr.values[3]);
+        obj.quaternion.normalize();
+      }
+    }
+    if (model) model.updateMatrixWorld(true);
+    // Hair joints are authored in the model's original rest space. Re-seat
+    // them relative to the new head pose so the strands move with the head
+    // instead of staying at the previous (T-pose) attachment position.
+    if (hairSystem) resetHairToHead();
+  }
+
+  function restoreRestPose() {
+    if (!rigState || !rigState.rig) {
+      showToast('当前模型缺少骨骼信息，无法恢复原始姿态');
+      return;
+    }
+    if (animMixer) animMixer.stopAllAction();
+    animAction = null;
+    animPlaying = false;
+    stopBgm(true);
+    var rig = rigState.rig;
+    for (var i = 0; i < rig.bones.length; i++) {
+      var bn = rig.bones[i];
+      var ro = rig.rest[bn];
+      if (!ro) continue;
+      var obj = ro.obj || (model && model.getObjectByName(bn));
+      if (!obj) continue;
+      obj.position.copy(ro.p);
+      obj.quaternion.copy(ro.q);
+      obj.scale.copy(ro.s);
+    }
+    if (model) model.updateMatrixWorld(true);
+    if (hairSystem) resetHairToHead();
+    appliedPoseId = '';
+    var sel = $('abPose');
+    if (sel) sel.value = '__rest__';
+    updateAnimBar();
+    syncPoseBar();
+  }
+
+  function syncPoseBar() {
+    var cap = $('abPoseCapture');
+    var def = $('abPoseDefault');
+    var sel = $('abPose');
+    var hasRig = !!(rigState && rigState.hasSkin && rigState.rig);
+    if (cap) {
+      cap.disabled = !hasRig || poseCaptureBusy || !animAction || !animClips || animClipIndex < 0;
+      cap.textContent = poseCaptureBusy ? '截取中…' : '截取姿态';
+    }
+    if (def) {
+      var isAppliedDefault = !!appliedPoseId && appliedPoseId === initialPoseId;
+      def.disabled = !hasRig || !appliedPoseId || poseInitialBusy;
+      def.classList.toggle('on', isAppliedDefault);
+      def.textContent = poseInitialBusy ? '更新缩略图…' : (isAppliedDefault ? '取消初始' : '设为初始');
+      def.title = isAppliedDefault
+        ? '取消后，当前模型加载时显示自身原始姿态（通常是 T-Pose），并更新当前模型的缩略图'
+        : '把当前 POSE 设为当前模型加载时的初始姿态（不影响其他模型），并更新当前模型的缩略图';
+    }
+    if (sel && appliedPoseId && sel.value !== appliedPoseId) sel.value = appliedPoseId;
+  }
+
+  function onPoseChange() {
+    var sel = $('abPose');
+    if (!sel) return;
+    var id = sel.value;
+    if (!id) return;
+    if (id === '__rest__') {
+      restoreRestPose();
+      return;
+    }
+    if (extPosePending) return;
+    var info = findExtPose(id);
+    if (!info) { sel.value = appliedPoseId || ''; return; }
+    var rid = modelId, seq = modelSeq;
+    extPosePending = true;
+    sel.disabled = true;
+    function apply(data) {
+      if (rid !== modelId || seq !== modelSeq) return;
+      extPosePending = false;
+      if (!document.body.contains(sel)) return;
+      sel.disabled = false;
+      try {
+        applyPoseSnapshot(data, info);
+        appliedPoseId = id;
+        sel.value = id;
+        updateAnimBar();
+        syncPoseBar();
+        showToast('已套用 POSE「' + (info.name || '姿态') + '」');
+      } catch (e) {
+        sel.value = appliedPoseId || '';
+        syncPoseBar();
+        showToast('POSE 不可用：' + (e && e.message ? e.message : e));
+      }
+    }
+    if (posePayloadCache[id]) {
+      apply(posePayloadCache[id]);
+      return;
+    }
+    api('/api/poses/' + encodeURIComponent(id) + '/data').then(function (data) {
+      posePayloadCache[id] = data;
+      apply(data);
+    }).catch(function (e) {
+      if (rid !== modelId || seq !== modelSeq) return;
+      extPosePending = false;
+      if (document.body.contains(sel)) {
+        sel.disabled = false;
+        sel.value = appliedPoseId || '';
+      }
+      showToast('载入 POSE 失败：' + (e && e.message ? e.message : e));
+    });
+  }
+
+  // Render the same 720x900 composition the thumbnail page uses, but from the
+  // live viewer (no second browser/model load). The main camera and viewport
+  // are restored in the same task so the user never sees the temporary size.
+  function renderThumbnailPngFromViewer() {
+    if (!model || !renderer) return '';
+    if (twistState && window.MBElbowTools) window.MBElbowTools.updateTwistHelpers(twistState);
+    if (elbowState && window.MBElbowTools) window.MBElbowTools.update(elbowState);
+    var W = 720, H = 900;
+    var box = new THREE.Box3().setFromObject(model);
+    if (box.isEmpty()) return '';
+    var center = box.getCenter(new THREE.Vector3());
+    var size = box.getSize(new THREE.Vector3());
+    var radius = Math.max(size.x, size.y, size.z) * 0.5;
+    var vfov = camera.fov * Math.PI / 180;
+    var aspect = W / H;
+    var distY = (size.y * 0.5) / Math.tan(vfov / 2);
+    var distX = (size.x * 0.5) / Math.tan(vfov / 2) / aspect;
+    var dist = Math.max(distY, distX * 1.16) * 1.16;
+    if (!isFinite(dist) || dist <= 0) dist = radius * 3 + 0.1;
+    var yaw = 15 * Math.PI / 180, pitch = 4 * Math.PI / 180;
+    var dir = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).normalize();
+    var tcam = new THREE.PerspectiveCamera(camera.fov, aspect, Math.max(0.001, dist * 0.005), dist * 60);
+    tcam.position.copy(center).addScaledVector(dir, dist);
+    tcam.lookAt(center);
+    tcam.updateProjectionMatrix();
+    tcam.updateMatrixWorld(true);
+
+    var prevPr = renderer.getPixelRatio();
+    var prevSize = renderer.getSize(new THREE.Vector2());
+    var prevTarget = renderer.getRenderTarget();
+    var dataUrl = '';
+    renderer.setRenderTarget(null);
+    renderer.setPixelRatio(1);
+    renderer.setSize(W, H, false);
+    try {
+      renderer.render(scene, tcam);
+      var out = document.createElement('canvas');
+      out.width = W; out.height = H;
+      var ctx = out.getContext('2d');
+      if (bgState && bgState.color) {
+        ctx.fillStyle = bgState.color;
+        ctx.fillRect(0, 0, W, H);
+      } else {
+        // Same built-in backdrop as body.thumb in viewer.html.
+        var cx = W * 0.5, cy = H * 0.1, rx = W * 1.15, ry = H * 0.85;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(rx, ry);
+        var grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+        grad.addColorStop(0, '#46506a');
+        grad.addColorStop(0.36, '#283043');
+        grad.addColorStop(0.72, '#141821');
+        grad.addColorStop(1, '#0a0c11');
+        ctx.fillStyle = grad;
+        ctx.fillRect(-cx / rx, -cy / ry, W / rx, H / ry);
+        ctx.restore();
+      }
+      ctx.drawImage(renderer.domElement, 0, 0, W, H);
+      dataUrl = out.toDataURL('image/png');
+    } finally {
+      renderer.setRenderTarget(prevTarget || null);
+      renderer.setPixelRatio(prevPr);
+      renderer.setSize(prevSize.x, prevSize.y, false);
+      renderer.render(scene, camera);
+    }
+    return dataUrl;
+  }
+
+  function dataUrlToBlob(dataUrl) {
+    var m = /^data:image\/png;base64,(.+)$/.exec(dataUrl || '');
+    if (!m) return null;
+    var bin = atob(m[1]);
+    var arr = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: 'image/png' });
+  }
+
+  function updateThumbnailFromViewer(rid) {
+    var blob = null;
+    try {
+      var png = renderThumbnailPngFromViewer();
+      if (png) blob = dataUrlToBlob(png);
+    } catch (e) {
+      console.warn('viewer thumbnail render failed', e);
+    }
+    var upload = blob
+      ? api('/api/models/' + encodeURIComponent(rid) + '/thumbnail', {
+          method: 'POST',
+          headers: { 'Content-Type': 'image/png' },
+          body: blob
+        }).then(function () { return { direct: true }; })
+      : Promise.reject(new Error('本地缩略图渲染失败'));
+    return upload.catch(function () {
+      // Fall back to the existing headless thumbnail job if the fast path fails.
+      return api('/api/models/' + encodeURIComponent(rid) + '/thumbnail', { method: 'POST' })
+        .then(function () { return { direct: false }; });
+    });
+  }
+
+  function onPoseDefaultClick() {
+    if (!appliedPoseId || poseInitialBusy) return;
+    var id = appliedPoseId;
+    var enable = id !== initialPoseId;
+    var rid = modelId, seq = modelSeq;
+    poseInitialBusy = true;
+    syncPoseBar();
+    api('/api/models/' + encodeURIComponent(rid) + '/initial-pose', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ poseId: enable ? id : '' })
+    }).then(function (res) {
+      if (rid !== modelId || seq !== modelSeq) return null;
+      initialPoseId = (res && res.initialPoseId) || '';
+      loadPoseOptions();
+      if (!enable) {
+        // Clearing the initial POSE only changes the setting; do not enqueue
+        // or render a new thumbnail. The existing thumbnail is left as-is.
+        return { skippedThumb: true };
+      }
+      return updateThumbnailFromViewer(rid).then(function (out) {
+        return { out: out, thumbError: false };
+      }, function (e) {
+        return { out: null, thumbError: true, error: e };
+      });
+    }).then(function (result) {
+      if (rid !== modelId || seq !== modelSeq || !result) return;
+      poseInitialBusy = false;
+      syncPoseBar();
+      loadPoseOptions();
+      if (result.skippedThumb) {
+        showToast('已取消当前模型初始姿态');
+        return;
+      }
+      var msg = '已设为当前模型加载初始姿态';
+      if (result.thumbError) {
+        showToast(msg + '，但缩略图更新失败：' + (result.error && result.error.message ? result.error.message : result.error));
+      } else {
+        showToast(msg + (result.out.direct ? '，已更新缩略图' : '，缩略图正在后台更新…'));
+      }
+    }).catch(function (e) {
+      if (rid !== modelId || seq !== modelSeq) return;
+      poseInitialBusy = false;
+      syncPoseBar();
+      showToast('设置初始姿态失败：' + (e && e.message ? e.message : e));
+    });
+  }
+
+  function loadPoseOptions() {
+    var sel = $('abPose');
+    if (!sel) return;
+    if (!rigState || !rigState.rig) {
+      sel.innerHTML = '';
+      var bad = document.createElement('option');
+      bad.value = '';
+      bad.textContent = rigState && rigState.hasSkin ? '需重新导入此模型' : '无骨骼';
+      sel.appendChild(bad);
+      sel.disabled = true;
+      syncPoseBar();
+      return;
+    }
+    var rid = modelId, seq = modelSeq;
+    api('/api/poses').then(function (res) {
+      if (rid !== modelId || seq !== modelSeq || !document.body.contains(sel)) return;
+      var list = (res && res.poses) || [];
+      extPoses = list;
+      var keep = appliedPoseId || (sel.value === '__rest__' ? '__rest__' : '');
+      sel.innerHTML = '';
+      var ph = document.createElement('option');
+      ph.value = '';
+      ph.textContent = list.length ? '套用 POSE…' : 'POSE 库为空（暂停动作后截取）';
+      sel.appendChild(ph);
+      var restOpt = document.createElement('option');
+      restOpt.value = '__rest__';
+      restOpt.textContent = '恢复原始姿态';
+      sel.appendChild(restOpt);
+      if (list.length) {
+        var og = document.createElement('optgroup');
+        og.label = 'POSE 库';
+        list.forEach(function (p) {
+          var o = document.createElement('option');
+          o.value = p.id;
+          o.textContent = (p.name || 'POSE') + (p.id === initialPoseId ? '（当前初始）' : '');
+          o.title = p.sourceModelName ? ('来源模型：' + p.sourceModelName) : 'POSE';
+          og.appendChild(o);
+        });
+        sel.appendChild(og);
+      }
+      sel.disabled = false;
+      sel.onchange = onPoseChange;
+      if (keep === '__rest__') {
+        sel.value = '__rest__';
+      } else if (keep && list.some(function (p) { return p.id === keep; })) {
+        sel.value = keep;
+      } else {
+        sel.value = '';
+        if (appliedPoseId && !extPoses.some(function (p) { return p.id === appliedPoseId; }))
+          appliedPoseId = '';
+      }
+      syncPoseBar();
+    }).catch(function () {
+      if (rid !== modelId || seq !== modelSeq || !document.body.contains(sel)) return;
+      sel.innerHTML = '';
+      var ph = document.createElement('option');
+      ph.value = '';
+      ph.textContent = 'POSE 库不可用';
+      sel.appendChild(ph);
+      var restOpt = document.createElement('option');
+      restOpt.value = '__rest__';
+      restOpt.textContent = '恢复原始姿态';
+      sel.appendChild(restOpt);
+      sel.value = appliedPoseId || '';
+      sel.disabled = false;
+      sel.onchange = onPoseChange;
+      syncPoseBar();
+    });
+  }
+
+  function setupPoseUI() {
+    var sel = $('abPose');
+    if (!sel) return;
+    sel.onchange = null;
+    sel.innerHTML = '';
+    var opt = document.createElement('option');
+    opt.value = '';
+    if (!rigState || !rigState.hasSkin) {
+      opt.textContent = '无骨骼';
+      sel.appendChild(opt);
+      sel.disabled = true;
+      syncPoseBar();
+      return;
+    }
+    if (!rigState.rig) {
+      opt.textContent = '需重新导入此模型';
+      sel.title = '此模型由旧版转换器导入，缺少骨骼父子信息；重新导入原旧格式 CUA 导出即可使用 POSE 库';
+      sel.appendChild(opt);
+      sel.disabled = true;
+      syncPoseBar();
+      return;
+    }
+    opt.textContent = '加载中…';
+    sel.appendChild(opt);
+    sel.disabled = true;
+    sel.title = '把 POSE 库中的姿态套用到当前人物，替代原始的 T-Pose';
+    loadPoseOptions();
+    syncPoseBar();
+  }
+
+  function captureCurrentPose() {
+    if (isThumb || poseCaptureBusy) return;
+    if (!rigState || !rigState.rig) {
+      showToast('当前模型缺少骨骼信息，无法截取姿态');
+      return;
+    }
+    if (!animAction || !animClips || animClipIndex < 0) {
+      showToast('请先播放动作并暂停，再截取当前姿态');
+      return;
+    }
+    if (animPlaying) toggleAnimPlay();
+    if (animPlaying) return;
+    var rig = rigState.rig;
+    if (!rig.rest.hip) {
+      showToast('当前角色缺少 hip 骨骼，无法截取姿态');
+      return;
+    }
+    var bones = {};
+    for (var i = 0; i < rig.bones.length; i++) {
+      var bn = rig.bones[i];
+      if (!motionBoneRecorded(bn)) continue;
+      var ro = rig.rest[bn];
+      var obj = ro && ro.obj;
+      if (!obj) continue;
+      var q = obj.quaternion;
+      if (!isFinite(q.x) || !isFinite(q.y) || !isFinite(q.z) || !isFinite(q.w)) continue;
+      var rec = { rot: [q.x, q.y, q.z, q.w] };
+      if (bn === 'hip') {
+        var hp = obj.position;
+        if (!isFinite(hp.x) || !isFinite(hp.y) || !isFinite(hp.z)) continue;
+        rec.pos = [hp.x, hp.y, hp.z];
+      }
+      bones[bn] = rec;
+    }
+    if (!bones.hip || !bones.hip.pos) {
+      showToast('当前角色缺少 hip 骨骼，无法截取姿态');
+      return;
+    }
+    var clip = animClips[animClipIndex];
+    var label = (animLabels && animLabels[animClipIndex]) || (clip && clip.name) || '动作';
+    var shortLabel = label.length > 64 ? label.slice(0, 64) + '…' : label;
+    var now = new Date();
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    var stamp = pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
+    var payload = {
+      name: shortLabel + ' · ' + stamp,
+      sourceModelId: modelId,
+      sourceModelName: (summaryInfo && summaryInfo.name) || '',
+      sourceMotionId: (animMotionIds && animMotionIds[animClipIndex]) || null,
+      sourceMotionName: label,
+      sourceTime: animAction ? (animAction.time || 0) : 0,
+      restHip: rig.rest.hip.p.toArray(),
+      bones: bones
+    };
+    var rid = modelId, seq = modelSeq;
+    var reqSeq = ++poseCaptureSeq;
+    poseCaptureBusy = true;
+    syncPoseBar();
+    api('/api/poses/capture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (res) {
+      if (reqSeq === poseCaptureSeq) poseCaptureBusy = false;
+      if (rid !== modelId || seq !== modelSeq || reqSeq !== poseCaptureSeq) return;
+      syncPoseBar();
+      var pose = res && res.pose;
+      showToast('已截取姿态「' + ((pose && pose.name) || 'POSE') + '」到 POSE 库');
+      loadPoseOptions();
+    }).catch(function (e) {
+      if (reqSeq === poseCaptureSeq) poseCaptureBusy = false;
+      if (rid !== modelId || seq !== modelSeq || reqSeq !== poseCaptureSeq) return;
+      syncPoseBar();
+      showToast('截取姿态失败：' + (e && e.message ? e.message : e));
+    });
+  }
+
   function setupAnimations(gltf) {
     clearAnimations();
     rigState = detectRigState(gltf);
@@ -2919,31 +3576,70 @@
     animClips = [];
     animLabels = [];
     animBgms = [];
+    animMotionIds = [];
     for (var ci = 0; ci < clips.length; ci++) {
       animClips.push(clips[ci]);
       animLabels.push(clips[ci].name || ('动作 ' + (ci + 1)));
       animBgms.push(null);
+      animMotionIds.push(null);
     }
     if (animClips.length && model) animMixer = new THREE.AnimationMixer(model);
+    // The configured initial POSE is per model and must be applied only after
+    // setupHairSystem()/setupSkinPipeline() captured the true rest pose.
+    pendingInitialPoseId = (initialPoseId && posePayloadCache[initialPoseId]) ? initialPoseId : '';
     if (isThumb) {
-      // Thumbnails show the first animation frame so the main viewer can
-      // start playing from the exact same pose.
-      if (animClips.length && animMixer) {
+      // Defer the first embedded animation frame until after the hair system
+      // has recorded the true rest pose; otherwise hair bones stay at T-pose
+      // while the body is posed. A configured initial POSE takes priority.
+      animClipIndex = (!pendingInitialPoseId && animClips.length) ? 0 : -1;
+      return;
+    }
+    animClipIndex = animClips.length ? 0 : -1;
+    renderAnimChips();
+    setupExternalMotionUI();
+    setupPoseUI();
+    updateAnimBarVisibility();
+    updateAnimBar();
+    syncPoseBar();
+  }
+
+  // Called by onModelLoaded after hair/skin setup, immediately before framing.
+  function applyDeferredInitialPose() {
+    var pid = pendingInitialPoseId;
+    pendingInitialPoseId = '';
+    var applied = false;
+    if (pid && posePayloadCache[pid]) {
+      try {
+        var data = posePayloadCache[pid];
+        applyPoseSnapshot(data, { id: pid, name: data.name || 'POSE' });
+        appliedPoseId = pid;
+        applied = true;
+      } catch (e) {
+        console.warn('initial pose unavailable', e);
+        appliedPoseId = '';
+      }
+    }
+    updateAnimBar();
+    syncPoseBar();
+    if (!applied && isThumb) {
+      // Headless thumbnails are static: apply the first embedded animation
+      // frame after rest/hair setup, then let the hair follow the posed head.
+      if (animClips && animClips.length && animMixer) {
         animClipIndex = 0;
         animAction = animMixer.clipAction(animClips[0]);
         animAction.reset();
         animAction.play();
         animMixer.setTime(0);
         animAction.paused = true;
+        if (hairSystem) resetHairToHead();
       }
-      return;
+    } else if (!isThumb && !applied && animClips && animClips.length) {
+      selectAnimClip(0);
     }
-    renderAnimChips();
-    setupExternalMotionUI();
-    updateAnimBarVisibility();
-    if (animClips.length) selectAnimClip(0);
   }
   if ($('abPlay')) $('abPlay').addEventListener('click', toggleAnimPlay);
+  if ($('abPoseCapture')) $('abPoseCapture').addEventListener('click', captureCurrentPose);
+  if ($('abPoseDefault')) $('abPoseDefault').addEventListener('click', onPoseDefaultClick);
 
   function applyAmbient(v) {
     v = clamp(v, 0, 3);
@@ -4213,14 +4909,19 @@
         btn.type = 'button';
         btn.className = 'sb-chip';
         btn.textContent = st.name || ('状态 ' + (idx + 1));
-        btn.title = (active ? '再次点击可重命名' : '只显示该状态保存的材质（' + ((st.visible && st.visible.length) || 0) + ' 项）') +
-          ' · 按住拖动可调整顺序';
+        btn.title = isEmbed
+          ? '只显示该状态保存的材质（' + ((st.visible && st.visible.length) || 0) + ' 项）'
+          : ((active ? '再次点击可重命名' : '只显示该状态保存的材质（' + ((st.visible && st.visible.length) || 0) + ' 项）') +
+             ' · 按住拖动可调整顺序');
         btn.addEventListener('click', function () {
           if (sbSuppressClick) return;
-          if (stateMatches(st)) { beginStateRename(item, btn, st); return; }
+          if (stateMatches(st)) {
+            if (!isEmbed) beginStateRename(item, btn, st);
+            return;
+          }
           applyVisibleNames(st.visible || []);
         });
-        item.addEventListener('pointerdown', function (ev) {
+        if (!isEmbed) item.addEventListener('pointerdown', function (ev) {
           if (ev.button !== 0 || sbDrag) return;
           var t = ev.target;
           if (t && t.closest && (t.closest('.sb-x') || t.closest('input'))) return;
@@ -4230,21 +4931,23 @@
           window.addEventListener('pointerup', onSbPointerUp);
           window.addEventListener('pointercancel', onSbPointerUp);
         });
-        var x = document.createElement('button');
-        x.type = 'button';
-        x.className = 'sb-x';
-        x.textContent = '×';
-        x.title = '删除该状态';
-        x.addEventListener('click', function (ev) {
-          ev.stopPropagation();
-          var cur = matStates();
-          var at = cur.indexOf(st);
-          if (at >= 0) cur.splice(at, 1);
-          scheduleSave();
-          renderStateBar();
-        });
         item.appendChild(btn);
-        item.appendChild(x);
+        if (!isEmbed) {
+          var x = document.createElement('button');
+          x.type = 'button';
+          x.className = 'sb-x';
+          x.textContent = '×';
+          x.title = '删除该状态';
+          x.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            var cur = matStates();
+            var at = cur.indexOf(st);
+            if (at >= 0) cur.splice(at, 1);
+            scheduleSave();
+            renderStateBar();
+          });
+          item.appendChild(x);
+        }
         box.appendChild(item);
       });
       var bar = $('stateBar');
@@ -4496,7 +5199,7 @@
     var dragged = leftMoved || Math.abs(e.clientX - leftDown.x) > 4 || Math.abs(e.clientY - leftDown.y) > 4;
     leftDown = null;
     leftMoved = false;
-    if (dragged || isThumb || !model || !modelLoaded || !matPanelApi) return;
+    if (dragged || isThumb || isEmbed || !model || !modelLoaded || !matPanelApi) return;
     if (e.target !== renderer.domElement) return;
     var mat = materialAt(e.clientX, e.clientY);
     if (!mat) return;
@@ -4515,7 +5218,11 @@
     var mat = materialAt(e.clientX, e.clientY);
     if (!mat) return;
     var hiddenName = matPanelApi.hideMaterial(mat);
-    if (hiddenName) showToast('已隐藏：' + hiddenName + '（右侧面板可重新勾选）');
+    if (hiddenName) {
+      showToast(isEmbed
+        ? '已隐藏：' + hiddenName + '（点「全部」可恢复）'
+        : '已隐藏：' + hiddenName + '（右侧面板可重新勾选）');
+    }
   });
 
   function resetView() {
@@ -4549,7 +5256,9 @@
     var audit = { dqs: window.__MB_DQS !== false, refinedVerts: 0, refinedMeshes: 0,
                   morphAdded: 0, morphAttached: 0, morphMeshes: 0 };
     window.__MB_SKIN_AUDIT = audit;
-    if (!model) return;
+    // Thumbnails only need one 720x900 frame: skip DQS recompiles, elbow
+    // weight refinement and twist-helper weight edits to save startup/GPU work.
+    if (!model || isThumb) return;
     model.traverse(function (o) {
       if (!o.isSkinnedMesh) return;
       if (window.MBDqsSkinning) window.MBDqsSkinning.enableMesh(o, o.material);
@@ -4562,12 +5271,136 @@
     window.__MB_TWIST = twistState;
   }
 
+  var shaderWarmupPending = false;
+  var warmupGen = 0;
+
+  // Upload every texture referenced by a model material right away so the
+  // upload overlaps the asynchronous shader links started by warmupModelShaders.
+  function preuploadModelTextures() {
+    if (!model) return 0;
+    var seen = [];
+    var list = [];
+    function add(t) {
+      if (!t || !t.isTexture || seen.indexOf(t) >= 0) return;
+      seen.push(t);
+      list.push(t);
+    }
+    model.traverse(function (o) {
+      if (!o.isMesh || !o.material) return;
+      var mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (var i = 0; i < mats.length; i++) {
+        var m = mats[i];
+        if (!m) continue;
+        for (var k in m) {
+          var v = m[k];
+          if (v && v.isTexture) add(v);
+        }
+      }
+    });
+    for (var j = 0; j < list.length; j++) {
+      try { renderer.initTexture(list[j]); } catch (e) { /* first render retries */ }
+    }
+    return list.length;
+  }
+
+  // Compile all material shader programs without blocking: with
+  // KHR_parallel_shader_compile every linkProgram is issued first, then the
+  // GPU links them in parallel while the textures are being uploaded. The
+  // blocking first-render path used to spend seconds on this serially.
+  function warmupModelShaders() {
+    var gen = ++warmupGen;
+    var gl = renderer.getContext();
+    var ext = gl.getExtension('KHR_parallel_shader_compile');
+    if (!ext) { if (gen === warmupGen) shaderWarmupPending = false; thumbMark('shadersReady'); return; }
+    var programs = [];
+    var origLink = gl.linkProgram;
+    gl.linkProgram = function (p) { origLink.call(gl, p); programs.push(p); };
+    var prevCheck = renderer.debug.checkShaderErrors;
+    renderer.debug.checkShaderErrors = false;
+    window.__MB_ASYNC_COMPILE = true;
+    var t0 = performance.now();
+    try {
+      renderer.compile(scene, camera);
+    } catch (e) {
+      console.warn('shader warmup failed', e);
+    }
+    window.__MB_ASYNC_COMPILE = false;
+    renderer.debug.checkShaderErrors = prevCheck;
+    gl.linkProgram = origLink;
+    var texCount = preuploadModelTextures();
+    if (!programs.length) { if (gen === warmupGen) shaderWarmupPending = false; thumbMark('shadersReady'); return; }
+    shaderWarmupPending = true;
+    thumbMark('warmupStarted');
+    window.__MB_SHADER_WARM = { parallel: true, programs: programs.length, textures: texCount, ms: 0 };
+    (function poll() {
+      // A newer model load started its own warmup; this stale poll must not
+      // clear the new model's pending flag.
+      if (gen !== warmupGen) return;
+      var pending = 0;
+      for (var i = 0; i < programs.length; i++) {
+        if (!gl.getProgramParameter(programs[i], ext.COMPLETION_STATUS_KHR)) pending++;
+      }
+      if (pending > 0) { setTimeout(poll, 8); return; }
+      var failed = 0;
+      for (var j = 0; j < programs.length; j++) {
+        if (!gl.getProgramParameter(programs[j], gl.LINK_STATUS)) failed++;
+      }
+      if (failed) console.warn('shader warmup: ' + failed + ' program(s) failed to link');
+      // Prime the driver's uniform reflection here: the first ACTIVE_UNIFORMS
+      // query per program costs ~100 ms inside the first draw otherwise, while
+      // issuing it right after the link completes takes under a millisecond.
+      for (var k = 0; k < programs.length; k++) {
+        gl.getProgramParameter(programs[k], gl.ACTIVE_UNIFORMS);
+      }
+      if (window.__MB_SHADER_WARM) window.__MB_SHADER_WARM.ms = Math.round(performance.now() - t0);
+      if (window.__MB_SWITCH && !window.__MB_SWITCH.shaderMs) {
+        window.__MB_SWITCH.shaderMs = Math.round(performance.now() - window.__MB_SWITCH.startMs);
+      }
+      shaderWarmupPending = false;
+      thumbMark('shadersReady');
+    })();
+  }
+
+  // Release all GPU/CPU resources owned by a model tree (including the overlay
+  // shells and LOD-upgraded texture bitmaps created by the viewer).
+  function disposeModel(root) {
+    if (!root) return;
+    var geos = [], mats = [], texs = [], bmps = [];
+    root.traverse(function (o) {
+      if (o.geometry && geos.indexOf(o.geometry) < 0) geos.push(o.geometry);
+      if (o.skeleton && typeof o.skeleton.dispose === 'function') {
+        try { o.skeleton.dispose(); } catch (e) { /* ignore */ }
+      }
+      var ms = Array.isArray(o.material) ? o.material : [o.material];
+      for (var i = 0; i < ms.length; i++) {
+        var m = ms[i];
+        if (!m || mats.indexOf(m) >= 0) continue;
+        mats.push(m);
+        for (var k in m) {
+          var v = m[k];
+          if (v && v.isTexture && texs.indexOf(v) < 0) texs.push(v);
+        }
+      }
+    });
+    texs.forEach(function (t) {
+      var img = t.image;
+      if (img && typeof img.close === 'function' && bmps.indexOf(img) < 0) bmps.push(img);
+      try { t.dispose(); } catch (e) { /* ignore */ }
+    });
+    bmps.forEach(function (b) { try { b.close(); } catch (e) { /* ignore */ } });
+    mats.forEach(function (m) { try { m.dispose(); } catch (e) { /* ignore */ } });
+    geos.forEach(function (g) { try { g.dispose(); } catch (e) { /* ignore */ } });
+  }
+
   function onModelLoaded(gltf) {
+    thumbMark('onModelLoaded');
     hideErr();
+    var fromLod = lodModelPending;
+    cancelLodSwap();
     clearAnimations();
     if (model) {
       scene.remove(model);
-      model.traverse(function (o) { if (o.isMesh && o.geometry) o.geometry.dispose(); });
+      disposeModel(model);
       model = null;
     }
     model = gltf.scene || gltf.scenes[0];
@@ -4596,8 +5429,13 @@
     scene.add(model);
 
     setupAnimations(gltf);
+    thumbMark('animationsReady');
     setupHairSystem(gltf);
+    thumbMark('hairReady');
     setupSkinPipeline();
+    thumbMark('skinReady');
+    applyDeferredInitialPose();
+    thumbMark('poseReady');
     if (!isThumb) {
       buildMaterialPanel(model, modelId);
       $('matPanel').classList.add('show');
@@ -4634,29 +5472,312 @@
 
     // Align the thumbnail veil with the viewer's own initial framing so the
     // real model appears right underneath it when the veil fades out.
+    veilFitScale = 1;
     if (!isThumb && veilThumb && veilThumb.naturalWidth) {
       var k = veilAlignScale(size);
+      veilFitScale = k;
       veilThumb.style.transform = 'translate(-50%, -50%) scale(' + k.toFixed(4) + ')';
     }
 
     updateHud(summaryInfo, { tris: tris, verts: verts, meshes: meshes });
+    thumbMark('framingReady');
+    warmupModelShaders();
     modelLoaded = true;
+    thumbMark('modelLoaded');
+    if (!isThumb && fromLod) startLodUpgrade(gltf);
   }
 
   var loader = new THREE.GLTFLoader();
-  function loadModel() {
-    var url = '/api/models/' + encodeURIComponent(modelId) + '/file/model.glb?t=' + encodeURIComponent(token);
-    loader.load(url, function (gltf) {
-      veilProgress(100, '正在准备画面…');
-      onModelLoaded(gltf);
-    }, function (e) {
+  var modelFetchPromise = null;
+  var lodModelPending = false;
+  var lodUpgrade = null;
+  var lodSwapTimer = 0;
+  var fullBufferPromise = null;
+  var fullBufferCancel = null;
+  var modelSeq = 0;
+
+  function abortFullBuffer() {
+    if (fullBufferCancel) {
+      var fn = fullBufferCancel;
+      fullBufferCancel = null;
+      try { fn(); } catch (e) { /* ignore */ }
+    }
+    fullBufferPromise = null;
+  }
+
+  function fetchFullBuffer(fetchId) {
+    if (!fullBufferPromise) {
+      var id = fetchId || modelId;
+      var fullUrl = '/api/models/' + encodeURIComponent(id) + '/file/model.glb?t=' + encodeURIComponent(token);
+      var fullAbsUrl = new URL(fullUrl, location.href).href;
+      var cancelFn = null;
+      // Fetching and assembling the 100+ MB buffer on a worker keeps the main
+      // thread free while the preview is being prepared.
+      fullBufferPromise = new Promise(function (resolve, reject) {
+        var settled = false;
+        var worker = null;
+        var url = null;
+        var ac = null;
+        function cleanup() {
+          if (worker) {
+            try { worker.onmessage = null; worker.onerror = null; worker.terminate(); } catch (e) { /* ignore */ }
+          }
+          if (url) { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } }
+          worker = null;
+          url = null;
+          cancelFn = null;
+        }
+        function finish(err, buf) {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (err) reject(err); else resolve(buf);
+        }
+        cancelFn = function () {
+          if (ac) { try { ac.abort(); } catch (e) { /* ignore */ } }
+          finish(new Error('已取消'));
+        };
+        try {
+          var src = 'self.onmessage=function(e){fetch(e.data,{cache:"no-store"}).then(function(r){' +
+            'if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer();}).then(function(b){self.postMessage(b,[b]);},' +
+            'function(err){self.postMessage({error:String(err&&err.message||err)});});};';
+          url = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+          worker = new Worker(url);
+        } catch (e) { worker = null; }
+        if (!worker) {
+          try { ac = new AbortController(); } catch (e) { ac = null; }
+          fetch(fullUrl, { cache: 'no-store', signal: ac ? ac.signal : undefined }).then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.arrayBuffer();
+          }).then(function (b) { finish(null, b); }, function (err) { finish(err); });
+          return;
+        }
+        worker.onmessage = function (ev) {
+          if (ev.data && ev.data.error) finish(new Error(ev.data.error)); else finish(null, ev.data);
+        };
+        worker.onerror = function () { finish(new Error('读取完整模型失败')); };
+        worker.postMessage(fullAbsUrl);
+      });
+      // Consumed later by the upgrade step, which reports failures itself.
+      fullBufferPromise.catch(function () { /* handled in runLodSwap */ });
+      fullBufferCancel = cancelFn;
+    }
+    return fullBufferPromise;
+  }
+
+  function startModelFetch(useLodOpt) {
+    if (modelFetchPromise) return modelFetchPromise;
+    thumbMark('fetchStart');
+    var fetchId = modelId;
+    var seq = modelSeq;
+    var useLod = useLodOpt === undefined ? hasLod : !!useLodOpt;
+    var base = '/api/models/' + encodeURIComponent(fetchId) + '/file/';
+    var fullUrl = base + 'model.glb?t=' + encodeURIComponent(token);
+    var lodUrl = base + 'model_lod.glb?t=' + encodeURIComponent(token);
+    function onProgress(e) {
+      if (seq !== modelSeq) return;
       if (e && e.lengthComputable && e.total > 0) {
         var pct = Math.round(e.loaded / e.total * 100);
-        veilProgress(pct, '正在加载模型… ' + pct + '%');
+        if (freezeActive) freezeProgress(pct);
+        else veilProgress(pct, '正在加载模型… ' + pct + '%');
       }
-    }, function (err) {
-      revealVeil();
-      showErr('模型载入失败：' + ((err && err.message) ? err.message : err));
+    }
+    modelFetchPromise = new Promise(function (resolve, reject) {
+      function loadFull() {
+        lodModelPending = false;
+        loader.load(fullUrl, function (gltf) {
+          if (seq !== modelSeq) { disposeModel(gltf.scene || (gltf.scenes && gltf.scenes[0])); resolve(null); return; }
+          thumbMark('gltfLoaded');
+          resolve(gltf);
+        }, onProgress, function (err) {
+          if (seq === modelSeq) reject(err);
+        });
+      }
+      if (!useLod) { loadFull(); return; }
+      // New imports ship a compact 720p-texture copy: paint it first, start
+      // fetching the full GLB right away, then upgrade textures one by one.
+      loader.load(lodUrl, function (gltf) {
+        if (seq !== modelSeq) { disposeModel(gltf.scene || (gltf.scenes && gltf.scenes[0])); resolve(null); return; }
+        thumbMark('gltfLoaded');
+        lodModelPending = true;
+        gltf.__mbFullPromise = fetchFullBuffer(fetchId);
+        resolve(gltf);
+      }, onProgress, function (err) {
+        if (seq !== modelSeq) return;
+        console.warn('LOD 模型载入失败，改用完整模型', err);
+        loadFull();
+      });
+    });
+    // Build the PMREM environment while the model downloads in the background.
+    ensureEnvironment();
+    return modelFetchPromise;
+  }
+
+  // ---- progressive full-resolution texture upgrade -------------------------
+  // The LOD glb only differs in its PNG payload: geometry, materials and
+  // texture/image indices line up 1:1 with model.glb. Once the preview is on
+  // screen we fetch model.glb in the background, cut the original PNGs out of
+  // its BIN chunk and swap them into the live textures one at a time.
+  function cancelLodSwap() {
+    if (lodSwapTimer) { clearTimeout(lodSwapTimer); lodSwapTimer = 0; }
+    if (lodUpgrade) { lodUpgrade.cancelled = true; lodUpgrade = null; }
+    lodModelPending = false;
+    window.__MB_TEX_UPGRADE = null;
+  }
+
+  function collectTextureMap(gltf) {
+    var byIndex = {};
+    var parser = gltf && gltf.parser;
+    if (!parser || !parser.associations) return byIndex;
+    parser.associations.forEach(function (assoc, obj) {
+      if (!assoc || typeof assoc.textures !== 'number' || !obj || !obj.isTexture) return;
+      var list = byIndex[assoc.textures] || (byIndex[assoc.textures] = []);
+      if (list.indexOf(obj) < 0) list.push(obj);
+    });
+    return byIndex;
+  }
+
+  function parseGlbImageTable(buf) {
+    var dv = new DataView(buf);
+    if (buf.byteLength < 20 || dv.getUint32(0, true) !== 0x46546C67) throw new Error('不是有效的 GLB');
+    var jsonLen = dv.getUint32(12, true);
+    if (dv.getUint32(16, true) !== 0x4E4F534A) throw new Error('GLB 缺少 JSON 块');
+    var json = JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(buf, 20, jsonLen)));
+    var binHeader = 20 + jsonLen;
+    var binLen = dv.getUint32(binHeader, true);
+    if (dv.getUint32(binHeader + 4, true) !== 0x004E4942) throw new Error('GLB 缺少 BIN 块');
+    var binStart = binHeader + 8;
+    var images = (json.images || []).map(function (im) {
+      if (!im || im.bufferView == null) return null;
+      var bv = json.bufferViews && json.bufferViews[im.bufferView];
+      if (!bv) return null;
+      var off = binStart + (bv.byteOffset || 0);
+      var len = bv.byteLength || 0;
+      if (len <= 0 || off + len > binStart + binLen || off + len > buf.byteLength) return null;
+      return { mime: im.mimeType || 'image/png', size: len, bytes: new Uint8Array(buf, off, len) };
+    });
+    return { json: json, images: images };
+  }
+
+  function startLodUpgrade(gltf) {
+    var byIndex = collectTextureMap(gltf);
+    var state = {
+      stage: 'fetch',
+      done: 0,
+      total: 0,
+      previewTextures: Object.keys(byIndex).length,
+      fullBytes: 0,
+      texByIndex: byIndex,
+      bufferPromise: null,
+      cancelled: false
+    };
+    lodUpgrade = state;
+    window.__MB_TEX_UPGRADE = state;
+    state.bufferPromise = gltf.__mbFullPromise || fetchFullBuffer();
+    state.bufferPromise.then(function (buf) {
+      state.fullBytes = buf.byteLength;
+    }).catch(function (err) {
+      if (state.cancelled) return;
+      state.stage = 'failed';
+      console.warn('完整模型读取失败，保留预览贴图', err);
+    });
+  }
+
+  function scheduleLodSwap() {
+    if (!lodUpgrade || lodUpgrade.stage !== 'fetch' || lodSwapTimer) return;
+    lodSwapTimer = setTimeout(function () {
+      lodSwapTimer = 0;
+      runLodSwap();
+    }, 30);
+  }
+
+  function runLodSwap() {
+    var state = lodUpgrade;
+    if (!state || state.stage !== 'fetch' || state.cancelled) return;
+    state.bufferPromise.then(function (buf) {
+      if (state.cancelled) return;
+      var parsed;
+      try {
+        parsed = parseGlbImageTable(buf);
+      } catch (e) {
+        state.stage = 'failed';
+        console.warn('完整模型贴图解析失败，保留预览贴图', e);
+        return;
+      }
+      var textures = parsed.json.textures || [];
+      var bySource = {};
+      for (var key in state.texByIndex) {
+        if (!Object.prototype.hasOwnProperty.call(state.texByIndex, key)) continue;
+        var texDef = textures[+key];
+        if (!texDef || texDef.source == null) continue;
+        var img = parsed.images[texDef.source];
+        if (!img || !img.bytes) continue;
+        var group = bySource[texDef.source];
+        if (!group) {
+          group = bySource[texDef.source] = { src: texDef.source, mime: img.mime, size: img.size, bytes: img.bytes, textures: [] };
+        }
+        var list = state.texByIndex[key];
+        for (var t = 0; t < list.length; t++) {
+          if (group.textures.indexOf(list[t]) < 0) group.textures.push(list[t]);
+        }
+      }
+      var jobs = Object.keys(bySource).map(function (k) { return bySource[k]; });
+      // Larger sheets (4K face/torso) sharpen first, small ones follow.
+      jobs.sort(function (a, b) { return b.size - a.size; });
+      var closed = [];
+      function closeOld(old, replacement) {
+        if (!old || old === replacement || typeof old.close !== 'function') return;
+        if (closed.indexOf(old) >= 0) return;
+        closed.push(old);
+        try { old.close(); } catch (e) { /* ignore */ }
+      }
+      state.total = jobs.length;
+      state.stage = 'swapping';
+      var index = 0;
+      var active = 0;
+      function finishSwap() {
+        if (state.cancelled) return;
+        if (state.done >= state.total || (index >= jobs.length && active === 0)) {
+          state.stage = 'done';
+          state.bufferPromise = null;
+          if (window.__MB_SWITCH && !window.__MB_SWITCH.texDoneMs) {
+            window.__MB_SWITCH.texDoneMs = Math.round(performance.now() - window.__MB_SWITCH.startMs);
+          }
+        }
+      }
+      function startDecode(job) {
+        active++;
+        var blob = new Blob([job.bytes], { type: job.mime });
+        createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).then(function (bmp) {
+          if (state.cancelled) { if (bmp && bmp.close) bmp.close(); return; }
+          for (var i = 0; i < job.textures.length; i++) {
+            var tex = job.textures[i];
+            var old = tex.image;
+            tex.image = bmp;
+            tex.needsUpdate = true;
+            closeOld(old, bmp);
+          }
+          state.done++;
+        }, function (err) {
+          console.warn('高清贴图替换失败 #' + job.src, err);
+        }).then(function () {
+          active--;
+          finishSwap();
+          pump();
+        });
+      }
+      function pump() {
+        if (state.cancelled) return;
+        while (active < 2 && index < jobs.length) {
+          startDecode(jobs[index++]);
+        }
+        finishSwap();
+      }
+      pump();
+    }).catch(function (err) {
+      if (state.cancelled) return;
+      state.stage = 'failed';
+      console.warn('完整模型读取失败，保留预览贴图', err);
     });
   }
 
@@ -4724,7 +5845,14 @@
       controls.autoRotate = !controls.autoRotate;
       showToast('自动旋转：' + (controls.autoRotate ? '开' : '关'));
     } else if (e.code === 'KeyR') resetView();
-    else if (e.key === 'Escape') location.href = '/';
+    else if (e.key === 'Escape') {
+      if (isEmbed) {
+        e.preventDefault();
+        try { window.parent.postMessage({ type: 'mb-close-model-viewer' }, location.origin); } catch (err) { /* ignore */ }
+      } else {
+        location.href = '/';
+      }
+    }
   });
   window.addEventListener('keyup', function (e) {
     shiftDown = e.shiftKey;
@@ -4747,6 +5875,258 @@
   window.addEventListener('resize', resize);
   resize();
 
+  // ---- in-viewer model switching -------------------------------------------
+  // Load a different model into the same page: the WebGL context, PMREM
+  // environment, light rig and parsed scripts stay alive, only the model
+  // tree and its per-model state are replaced.
+  function fetchViewerStateFor(id, seq) {
+    return api('/api/models/' + encodeURIComponent(id) + '/viewer-state').then(function (st) {
+      if (seq !== modelSeq) return null;
+      if (!st || typeof st !== 'object') {
+        initialPoseId = '';
+        return null;
+      }
+      if (!viewerCfg.states || typeof viewerCfg.states !== 'object') viewerCfg.states = {};
+      if (Array.isArray(st.states)) viewerCfg.states[id] = st.states;
+      viewerCfg.collapsed = !!st.collapsed;
+      if (st.hair && typeof st.hair === 'object') {
+        normalizeHairCfg(st.hair);
+        syncHairCfgUi();
+      }
+      var pid = typeof st.initialPoseId === 'string' ? st.initialPoseId.trim() : '';
+      if (!ID_RX.test(pid)) {
+        initialPoseId = '';
+        return null;
+      }
+      if (posePayloadCache[pid]) {
+        initialPoseId = pid;
+        return null;
+      }
+      return api('/api/poses/' + encodeURIComponent(pid) + '/data').then(function (data) {
+        if (seq !== modelSeq) return;
+        if (data && data.bones) {
+          initialPoseId = pid;
+          posePayloadCache[pid] = data;
+        } else {
+          initialPoseId = '';
+        }
+      }).catch(function () {
+        if (seq === modelSeq) initialPoseId = '';
+      });
+    }).catch(function () {
+      if (seq === modelSeq) initialPoseId = '';
+      /* fall back to the localStorage copy */
+    }).then(function () {
+      // 每次进入查看页都从「全部」材质开始，与缩略图画面保持一致
+      if (seq === modelSeq && viewerCfg.hidden && typeof viewerCfg.hidden === 'object') delete viewerCfg.hidden[id];
+      thumbMark('stateReady');
+    });
+  }
+
+  function loadModelInfoFor(id, seq, pSummaryOpt) {
+    var pSummary = pSummaryOpt || api('/api/models/' + encodeURIComponent(id));
+    var pInfo = Promise.all([
+      pSummary,
+      api('/api/models/' + encodeURIComponent(id) + '/lighting')
+    ]).then(function (arr) {
+      if (seq !== modelSeq) return;
+      summaryInfo = arr[0];
+      updateHud(summaryInfo, null);
+      applyLightingState(arr[1]);
+    }).catch(function (e) {
+      if (seq !== modelSeq) return;
+      showErr('载入模型信息失败：' + (e && e.message ? e.message : e));
+      applyConfig(BUILTIN);
+    });
+    var pBg = api('/api/models/' + encodeURIComponent(id) + '/background').then(function (res) {
+      if (seq === modelSeq && res) applyBackgroundState(res);
+    }).catch(function () { /* keep builtin gradient */ });
+    var pMat = api('/api/models/' + encodeURIComponent(id) + '/materials').then(function (res) {
+      if (seq !== modelSeq) return;
+      matOvr = { version: 1, overrides: (res && res.overrides && typeof res.overrides === 'object') ? res.overrides : {} };
+      applyAllOverrides(model);
+      if (matPanelApi && matPanelApi.rebuild) matPanelApi.rebuild();
+      else if (matPanelApi && matPanelApi.sync) matPanelApi.sync();
+    }).catch(function () { /* keep converted defaults */ });
+    return Promise.all([pInfo, pBg, pMat]);
+  }
+
+  function teardownModelForSwitch() {
+    warmupGen++;
+    shaderWarmupPending = false;
+    if (model) {
+      scene.remove(model);
+      disposeModel(model);
+      model = null;
+    }
+    modelLoaded = false;
+    elbowState = null;
+    twistState = null;
+    clearAnimations();
+    matBase = {};
+    matUsers = {};
+    reflectOverlays = [];
+    hairMorphMeshes = {};
+    matPanelApi = null;
+    matPanelEntries = null;
+    pendingOpenName = null;
+    if (hideFlashTimer) { clearTimeout(hideFlashTimer); hideFlashTimer = 0; }
+    matSaveSeq++;
+    $('mpList').innerHTML = '';
+    $('mpCount').textContent = '';
+    $('mpSearch').value = '';
+    var sf = $('mpStateForm');
+    if (sf) sf.hidden = true;
+    var sb = $('stateBar');
+    if (sb) sb.hidden = true;
+    var sbc = $('sbChips');
+    if (sbc) sbc.innerHTML = '';
+    $('hpRow').hidden = true;
+    var mpEl = $('matPanel');
+    if (mpEl) mpEl.classList.remove('show');
+    // A fresh page entry starts with default hair settings.
+    hairCfg = { gravity: 1.0, weight: 1.0, air: 1.0, swing: 1.0, collide: 0, headRadius: 1.0, bodyRadius: 1.0, curves: {} };
+    hairPhysicsOn = true;
+    hideErr();
+    if (renderer && renderer.renderLists && renderer.renderLists.dispose) {
+      try { renderer.renderLists.dispose(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function switchModel(nextId) {
+    if (isThumb) return;
+    if (!nextId || !ID_RX.test(nextId) || nextId === modelId) return;
+    // Flush edits still waiting for their debounce timer while the outgoing
+    // model id is still current.
+    if (matSaveTimer) {
+      clearTimeout(matSaveTimer);
+      matSaveTimer = 0;
+      flushMatSave();
+    }
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = 0;
+      flushViewerCfg();
+    }
+    var targetInfo = modelPickInfo[nextId];
+    var targetName = targetInfo ? targetInfo.name : '';
+    var seq = ++modelSeq;
+    cancelLodSwap();
+    abortFullBuffer();
+    modelFetchPromise = null;
+    lodModelPending = false;
+    teardownModelForSwitch();
+    modelId = nextId;
+    matOvr = { version: 1, overrides: {} };
+    summaryInfo = null;
+    bootDone = false;
+    modelFrames = 0;
+    frames = 0;
+    window.__MB_VIEWER_READY = false;
+    window.__MB_SHADER_WARM = null;
+    var sw = { id: nextId, seq: seq, startMs: performance.now(), gltfMs: 0, preparedMs: 0, shaderMs: 0, revealedMs: 0, readyMs: 0, texDoneMs: 0, error: '' };
+    window.__MB_SWITCH = sw;
+    controls.enabled = false;
+    controls.autoRotate = false;
+    $('hudName').textContent = targetName || '加载中…';
+    $('hudMeta').textContent = '';
+    try { history.replaceState(null, '', '/view/' + encodeURIComponent(nextId) + location.search); } catch (e) { /* ignore */ }
+    var sel = $('modelSel');
+    if (sel) sel.value = nextId;
+    armSwitchFreeze(targetName ? '正在切换到 ' + targetName : '正在切换模型…');
+
+    var pCfg = fetchViewerStateFor(nextId, seq);
+    var pSummary = api('/api/models/' + encodeURIComponent(nextId));
+    loadModelInfoFor(nextId, seq, pSummary).then(function () { if (seq === modelSeq) bootDone = true; });
+    // The injected flag only describes the first page load; the model summary
+    // tells whether this model ships a 720p preview copy.
+    pSummary.then(function (sum) { return !!(sum && sum.hasLod); }, function () { return false; }).then(function (lod) {
+      if (seq !== modelSeq) return;
+      hasLod = lod;
+      var pGlb = startModelFetch(lod);
+      pGlb.then(function () {
+        if (window.__MB_SWITCH === sw) sw.gltfMs = Math.round(performance.now() - sw.startMs);
+      });
+      Promise.all([pCfg, pGlb]).then(function (arr) {
+        if (seq !== modelSeq) return;
+        if (freezeActive) freezeProgress(100, '正在准备画面…');
+        else veilProgress(100, '正在准备画面…');
+        onModelLoaded(arr[1]);
+        if (window.__MB_SWITCH === sw) sw.preparedMs = Math.round(performance.now() - sw.startMs);
+      }).catch(function (err) {
+        if (seq !== modelSeq) return;
+        sw.error = (err && err.message) ? err.message : String(err);
+        revealVeil();
+        showErr('模型载入失败：' + sw.error);
+      });
+    });
+  }
+
+  function switchOptionLabel(m, duplicate) {
+    var label = m.name || m.id || '未命名';
+    if (!duplicate) return label;
+    var d = new Date(m.importedAt || 0);
+    if (!isNaN(d.getTime())) {
+      var p = function (x) { return (x < 10 ? '0' : '') + x; };
+      label += '（' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + '）';
+    } else {
+      label += '（' + m.id + '）';
+    }
+    return label;
+  }
+
+  var modelSwitchPopulated = false;
+  var modelPickInfo = {};
+  function initModelSwitcher() {
+    var sel = $('modelSel');
+    if (!sel || isThumb || isEmbed || modelSwitchPopulated) return;
+    api('/api/models').then(function (res) {
+      var items = (res && res.items) || [];
+      if (!items.length) { sel.style.display = 'none'; return; }
+      var nameCount = {};
+      items.forEach(function (m) {
+        var nm = (m && (m.name || m.id)) || '';
+        nameCount[nm] = (nameCount[nm] || 0) + 1;
+      });
+      items = items.filter(function (m) { return m && m.id; });
+      items.sort(function (a, b) {
+        return String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN') ||
+          new Date(b.importedAt || 0).getTime() - new Date(a.importedAt || 0).getTime();
+      });
+      sel.innerHTML = '';
+      items.forEach(function (m) {
+        var nm = m.name || m.id || '';
+        var label = switchOptionLabel(m, nameCount[nm] > 1);
+        var o = document.createElement('option');
+        o.value = m.id;
+        o.textContent = label;
+        sel.appendChild(o);
+        modelPickInfo[m.id] = { name: nm, label: label };
+      });
+      sel.value = modelId;
+      if (sel.selectedIndex < 0) {
+        var cur = document.createElement('option');
+        cur.value = modelId;
+        cur.textContent = '当前模型';
+        sel.insertBefore(cur, sel.firstChild);
+        sel.value = modelId;
+      }
+      sel.disabled = false;
+      sel.onchange = function () {
+        var v = sel.value;
+        if (v && v !== modelId) switchModel(v);
+      };
+      modelSwitchPopulated = true;
+    }).catch(function () { sel.style.display = 'none'; });
+  }
+
+  function markViewerReady() {
+    window.__MB_VIEWER_READY = true;
+    if (window.__MB_SWITCH && !window.__MB_SWITCH.readyMs) {
+      window.__MB_SWITCH.readyMs = Math.round(performance.now() - window.__MB_SWITCH.startMs);
+    }
+  }
+
   var frames = 0;
   var thumbFrames = 0;
   var modelFrames = 0;
@@ -4755,21 +6135,11 @@
   var lastTickMs = 0;
   // Load saved viewer state before the model so the material panel is built
   // with the right saved states and collapsed flag on first paint.
-  var viewerCfgReady = Promise.resolve();
+  var bootSeq = modelSeq;
+  // Per-model initial POSE lives in viewer-state; thumbnails must wait for it
+  // as well so a configured POSE replaces the raw T-pose in generated images.
+  var viewerCfgReady = fetchViewerStateFor(modelId, bootSeq);
   if (!isThumb) {
-    viewerCfgReady = api('/api/models/' + encodeURIComponent(modelId) + '/viewer-state').then(function (st) {
-      if (!st || typeof st !== 'object') return;
-      if (!viewerCfg.states || typeof viewerCfg.states !== 'object') viewerCfg.states = {};
-      if (Array.isArray(st.states)) viewerCfg.states[modelId] = st.states;
-      viewerCfg.collapsed = !!st.collapsed;
-      if (st.hair && typeof st.hair === 'object') {
-        normalizeHairCfg(st.hair);
-        syncHairCfgUi();
-      }
-    }).catch(function () { /* fall back to the localStorage copy */ }).then(function () {
-      // 每次进入查看页都从「全部」材质开始，与缩略图画面保持一致
-      if (viewerCfg.hidden && typeof viewerCfg.hidden === 'object') delete viewerCfg.hidden[modelId];
-    });
     // Machine-wide viewing preferences stored in app settings: hair physics
     // thread count and BGM volume. localStorage stays as the initial cache.
     var pSettings = api('/api/settings').then(function (res) {
@@ -4780,7 +6150,9 @@
       try { localStorage.setItem('mb_hair_workers', String(hairWorkerSetting)); } catch (e) { /* ignore */ }
       syncHairWorkerUi();
       applyServerBgmVolume(parseInt(s.viewerBgmVolume, 10));
-    }).catch(function () { /* keep cached value */ });
+    }).catch(function () {
+      /* keep cached hair/BGM values when settings are unavailable */
+    });
     viewerCfgReady = Promise.all([viewerCfgReady, pSettings]);
   }
   var fpsFrames = 0;
@@ -4792,14 +6164,21 @@
       // Stop drawing once the thumbnail frames are ready.
       if (window.__THUMB_READY) return;
       requestAnimationFrame(tick);
-      if (!modelLoaded || !lightingReady) return;
+      if (!modelLoaded || !lightingReady || shaderWarmupPending) return;
+      if (frames === 0) thumbMark('renderStart');
       controls.update();
       syncOverlayVisibility();
       renderer.render(scene, camera);
       frames++;
-      if (frames === 3) window.__MB_VIEWER_READY = true;
+      if (frames === 1) {
+        thumbMark('firstFrame');
+      }
+      if (frames === 3) markViewerReady();
       thumbFrames++;
-      if (thumbFrames >= 2) window.__THUMB_READY = true;
+      if (thumbFrames >= 1) {
+        window.__THUMB_READY = true;
+        thumbMark('thumbReady');
+      }
       return;
     }
     requestAnimationFrame(tick);
@@ -4813,9 +6192,12 @@
     if (!hairFreeze) updateHairPhysics(dt);
     controls.update();
     syncOverlayVisibility();
+    if (shaderWarmupPending) return;
     renderer.render(scene, camera);
-    frames++;
-    if (frames === 3) window.__MB_VIEWER_READY = true;
+    if (modelLoaded) {
+      frames++;
+      if (frames === 3) markViewerReady();
+    }
     fpsFrames++;
     if (!fpsSinceMs) {
       fpsSinceMs = nowMs;
@@ -4832,7 +6214,15 @@
       if (modelFrames >= 2) revealVeil();
     }
   }
+  // Start the GLB request before the other boot requests and before the first
+  // frame; the PMREM environment is built inside startModelFetch() while the
+  // download is in flight.
+  startModelFetch();
   tick();
+  if (!isThumb && !isEmbed) {
+    if (document.readyState === 'complete') setTimeout(initModelSwitcher, 0);
+    else window.addEventListener('load', function () { initModelSwitcher(); });
+  }
 
   // ---- boot ---------------------------------------------------------------
   if (isThumb) {
@@ -4848,31 +6238,18 @@
       if (arr[1] && arr[1].overrides && typeof arr[1].overrides === 'object') matOvr = arr[1];
       applyAllOverrides(model);
       lightingReady = true;
+      thumbMark('lightingReady');
     });
   } else {
-    var pInfo = Promise.all([
-      api('/api/models/' + encodeURIComponent(modelId)),
-      api('/api/models/' + encodeURIComponent(modelId) + '/lighting')
-    ]).then(function (arr) {
-      summaryInfo = arr[0];
-      updateHud(summaryInfo, null);
-      applyLightingState(arr[1]);
-    }).catch(function (e) {
-      showErr('载入模型信息失败：' + (e && e.message ? e.message : e));
-      applyConfig(BUILTIN);
-    });
-    var pBg = api('/api/models/' + encodeURIComponent(modelId) + '/background').then(function (res) {
-      if (res) applyBackgroundState(res);
-    }).catch(function () { /* keep builtin gradient */ });
-    var pMat = api('/api/models/' + encodeURIComponent(modelId) + '/materials').then(function (res) {
-      if (res && res.overrides && typeof res.overrides === 'object') {
-        matOvr = { version: 1, overrides: res.overrides };
-      }
-      applyAllOverrides(model);
-      if (matPanelApi && matPanelApi.rebuild) matPanelApi.rebuild();
-      else if (matPanelApi && matPanelApi.sync) matPanelApi.sync();
-    }).catch(function () { /* keep converted defaults */ });
-    Promise.all([pInfo, pBg, pMat]).then(function () { bootDone = true; });
+    loadModelInfoFor(modelId, bootSeq).then(function () { if (bootSeq === modelSeq) bootDone = true; });
   }
-  viewerCfgReady.then(loadModel);
+  Promise.all([viewerCfgReady, modelFetchPromise]).then(function (arr) {
+    if (bootSeq !== modelSeq) return;
+    veilProgress(100, '正在准备画面…');
+    onModelLoaded(arr[1]);
+  }).catch(function (err) {
+    if (bootSeq !== modelSeq) return;
+    revealVeil();
+    showErr('模型载入失败：' + ((err && err.message) ? err.message : err));
+  });
 })();

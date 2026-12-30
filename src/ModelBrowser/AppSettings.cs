@@ -29,6 +29,8 @@ public sealed class AppSettings
     public int ViewerHairWorkers { get; set; } = 0;
     /// <summary>Viewer BGM volume percent (0-100).</summary>
     public int ViewerBgmVolume { get; set; } = 80;
+    /// <summary>Legacy global initial POSE (before per-model viewer-state); migrated once and cleared.</summary>
+    public string ViewerInitialPoseId { get; set; } = "";
 
     public AppSettings Clone() => (AppSettings)MemberwiseClone();
 }
@@ -108,6 +110,9 @@ public static class AppSettingsStore
         if (s.ViewerHairWorkers < 0) s.ViewerHairWorkers = 0;
         s.ViewerHairWorkers = Math.Clamp(s.ViewerHairWorkers, 0, 64);
         s.ViewerBgmVolume = Math.Clamp(s.ViewerBgmVolume, 0, 100);
+        var poseId = (s.ViewerInitialPoseId ?? "").Trim();
+        s.ViewerInitialPoseId = System.Text.RegularExpressions.Regex.IsMatch(poseId, @"^\d{8}-\d{6}-[0-9a-f]{4}$")
+            ? poseId : "";
         return s;
     }
 

@@ -936,7 +936,8 @@ def usage():
     print('  --hair-points N     GLB 每根发丝沿长度的采样点数（默认 48；低于引导点数时会降采样，显折线）')
     print('  --hair-chains N     每套头发最多合成骨链数（默认 48，越大相邻发束越独立）')
     print('  --hair-bones N      每条合成骨链的骨骼段数（默认 12，越大弯曲越细腻）')
-    print('  --max-tex N         GLB 贴图最大边长（像素，默认不缩小；如 2048 把 4K 贴图缩到 2K，省显存）')
+    print('  --max-tex N         GLB 皮肤贴图最大边长（像素，默认不缩小；如 2048：Torso/Neck/Face 保留原图，其他皮肤缩到 2K，非皮肤缩到 1K）')
+    print('  --lod-tex N         预览 LOD 贴图长边（像素，默认 720；同时输出 <名称>_lod.glb，0 = 不输出）')
     print('  --no-smooth         关闭模型轮廓平滑（默认对皮肤/衣物做 Phong 细分，减少低模折线）')
     print('  --view-max-mb N      GLB 不超过该大小( MB )时内嵌进网页查看器（默认 96）')
     print('  --progress          额外输出 PROGRESS / OUTPUT_DIR 结构化行（供界面调用）')
@@ -1005,6 +1006,7 @@ def main(argv):
     hair_chains = 48
     hair_bones = 12
     max_tex = 0
+    lod_tex = 720
     view_max_mb = 96.0
     targets = []
     i = 0
@@ -1078,6 +1080,15 @@ def main(argv):
                 raise SystemExit('--max-tex 需要整数（像素）。')
             max_tex = max(0, max_tex)
             i += 2
+        elif a == '--lod-tex':
+            if i + 1 >= len(argv):
+                raise SystemExit('参数 %s 缺少边长。' % a)
+            try:
+                lod_tex = int(argv[i + 1])
+            except ValueError:
+                raise SystemExit('--lod-tex 需要整数（像素）。')
+            lod_tex = max(0, lod_tex)
+            i += 2
         elif a == '--view-max-mb':
             if i + 1 >= len(argv):
                 raise SystemExit('参数 %s 缺少大小。' % a)
@@ -1122,7 +1133,8 @@ def main(argv):
             mirror=mirror, tex_flip=tex_flip, max_tex_size=max_tex,
             smooth_edges=smooth_edges, hair_width_mm=hw_mm, log=log,
             hair_density=hair_density, hair_points=hair_points,
-            hair_chains=hair_chains, hair_bones=hair_bones)
+            hair_chains=hair_chains, hair_bones=hair_bones,
+            lod_tex_size=lod_tex)
 
     log('读取快照: %s' % os.path.join(p2c, 'snapshot.p2cn'))
     raw = unpack_packed(open(os.path.join(p2c, 'snapshot.p2cn'), 'rb').read())
@@ -1155,7 +1167,7 @@ def main(argv):
             max_tex_size=max_tex,
             log=log,
             progress=(lambda d, t, lb: emit(d, t, lb)) if progress_on else None,
-            hair_chains=hair_chains, hair_bones=hair_bones)
+            hair_chains=hair_chains, hair_bones=hair_bones, lod_tex_size=lod_tex)
         lines = []
         lines.append('source: %s' % p2c)
         lines.append('format: %s, rig bones: %d' % (snap['format'], len(snap['bones'])))
@@ -1270,7 +1282,8 @@ def main(argv):
             hair_width_mm=hair_width if hair_width else 0.45,
             smooth_edges=smooth_edges,
             max_tex_size=max_tex,
-            log=log, progress=glb_progress if progress_on else None)
+            log=log, progress=glb_progress if progress_on else None,
+            lod_tex_size=lod_tex)
         view_files = glbmod.install_viewer(out_dir, safe_base, glb_res['size'], view_max_mb, log)
 
     lines = []

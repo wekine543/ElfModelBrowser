@@ -161,6 +161,7 @@ select#sort option { background: #1a2130; color: #e8eef7; }
 }
 .src-badge.p2c { color: #9ec7ff; background: rgba(80, 130, 240, .16); border-color: rgba(110, 160, 250, .4); }
 .src-badge.glb { color: #a8e6c6; background: rgba(56, 190, 130, .12); border-color: rgba(86, 209, 154, .35); }
+.src-badge.pose { color: #dfc7ff; background: rgba(150, 100, 240, .16); border-color: rgba(175, 130, 250, .42); }
 
 
 /* ---------------------------------------------------- model / motion tabs -- */
@@ -180,6 +181,8 @@ select#sort option { background: #1a2130; color: #e8eef7; }
 .lib-tabs button.on b { color: #a9c4f2; }
 body.motions-mode #sourceFilter { display: none; }
 body.motions-mode select#sort { display: none; }
+body.poses-mode #sourceFilter { display: none; }
+body.poses-mode select#sort { display: none; }
 .motion-cards { grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); }
 .card.motion-card { cursor: default; }
 .motion-cover {
@@ -227,6 +230,32 @@ body.motions-mode select#sort { display: none; }
   font-size: 14px; line-height: 1; padding: 0 2px;
 }
 .motion-bgm-x:hover { color: #ffb3b3; }
+
+/* --------------------------------------------------------- POSE library -- */
+.pose-cards { grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); }
+.card.pose-card { cursor: default; }
+.pose-cover {
+  position: relative; aspect-ratio: 16 / 7; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  background:
+    radial-gradient(95% 125% at 18% 15%, rgba(180, 140, 255, .26) 0%, transparent 62%),
+    linear-gradient(135deg, #2c2448 0%, #1a1b30 72%);
+  color: #d3c2fb;
+}
+.pose-cover::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(circle at 76% 80%, rgba(86, 209, 154, .1) 0 8%, transparent 9%),
+              repeating-linear-gradient(135deg, rgba(190, 165, 255, .055) 0 2px, transparent 2px 14px);
+}
+.pose-cover svg { opacity: .95; filter: drop-shadow(0 6px 14px rgba(45, 30, 95, .55)); }
+.pose-tag { color: #eadcff; border-color: rgba(185, 150, 250, .34); }
+.card.pose-card .card-actions { opacity: 1; transform: none; }
+.card.pose-card .card-actions button { background: rgba(12, 16, 24, .6); }
+.card.pose-card:hover .card-actions button { background: rgba(12, 16, 24, .78); }
+.pose-source {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; color: #9da9c0;
+}
 @media (max-width: 980px) {
   .lib-head { flex-wrap: wrap; gap: 10px; }
 }

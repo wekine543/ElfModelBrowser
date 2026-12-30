@@ -320,17 +320,88 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
         shot("m4-auto-bound.png")
         print("PASS  dropped model imports and auto-binds to the node; detail shows bound model")
 
-        # 查看模型并返回：应回到人物关系网且保留选中的人物
+        # 查看模型：在关系网左侧打开只读模型卡片，不离开人物关系网
         ws.ev("document.getElementById('gdOpenModel').click(); true")
-        wait_for(lambda: ws.ev("location.pathname === '/view/%s'" % model_b["id"]), 10, "navigated to viewer")
-        wait_for(lambda: ws.ev("document.readyState === 'complete' && !!window.__MB_TOKEN__"), 10, "viewer loaded")
-        ws.ev("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', bubbles: true})); true")
-        wait_for(lambda: ws.ev("location.pathname === '/'"), 10, "returned from viewer")
-        wait_for(lambda: ws.ev("document.readyState === 'complete' && !document.getElementById('graphView').hidden && !!document.querySelector('.g-node.sel')"), 15, "graph restored")
-        wait_for(lambda: ws.ev("!document.getElementById('graphDetail').hidden && document.getElementById('graphDetail').innerText.indexOf('Cube Bind') >= 0"), 10, "detail restored")
+        wait_for(lambda: ws.ev("!document.getElementById('graphModel').hidden && !!document.getElementById('gmFrame')"), 5, "model card opened")
+        assert ws.ev("location.pathname") == "/", "viewing a model must not leave the character graph"
+        wait_for(lambda: ws.ev("""
+            (function () {
+              var f = document.getElementById('gmFrame');
+              return !!(f && f.contentWindow && f.contentDocument &&
+                f.contentWindow.__MB_VIEWER_READY &&
+                f.contentDocument.getElementById('hudName') &&
+                f.contentDocument.getElementById('hudName').textContent === 'Cube Bind');
+            })()
+        """), 30, "embedded viewer ready")
+        card_view = ws.ev("""
+            (function () {
+              var f = document.getElementById('gmFrame');
+              var w = f.contentWindow, d = f.contentDocument;
+              function shown(sel) {
+                var e = d.querySelector(sel);
+                if (!e) return false;
+                var cs = w.getComputedStyle(e);
+                return cs.display !== 'none' && cs.visibility !== 'hidden' && e.getClientRects().length > 0;
+              }
+              function disp(sel) {
+                var e = d.querySelector(sel);
+                return e ? w.getComputedStyle(e).display : '';
+              }
+              var lr = document.getElementById('graphModel').getBoundingClientRect();
+              var rr = document.getElementById('graphDetail').getBoundingClientRect();
+              return {
+                src: f.getAttribute('src'),
+                embed: d.body.classList.contains('embed'),
+                name: d.getElementById('hudName').textContent,
+                hudShown: shown('#hud'),
+                backShown: shown('#backBtn'),
+                modelSelShown: shown('#modelSel'),
+                fpsShown: shown('#hudFps'),
+                metaShown: shown('#hudMeta'),
+                stateLabel: d.querySelector('#stateBar .sb-label').textContent,
+                stateBarShown: shown('#stateBar'),
+                stateBarTop: d.getElementById('stateBar').getBoundingClientRect().top,
+                matDisplay: disp('#matPanel'),
+                hintDisplay: disp('#hint'),
+                actionChipsDisplay: disp('#abChips'),
+                captureDisplay: disp('#abPoseCapture'),
+                initialDisplay: disp('#abPoseDefault'),
+                leftRight: [lr.left, lr.right],
+                cardWidth: lr.width,
+                detailLeft: rr.left,
+                detailOpen: !document.getElementById('graphDetail').hidden,
+                cardInsideGraph: document.getElementById('graphView').contains(document.getElementById('graphModel'))
+              };
+            })()
+        """)
+        assert card_view["src"].endswith("?embed=1"), card_view
+        assert card_view["embed"] and card_view["name"] == "Cube Bind", card_view
+        assert not card_view["hudShown"] and card_view["stateBarShown"] and card_view["stateBarTop"] <= 14, card_view
+        assert abs(card_view["cardWidth"] - 465) <= 1.5, card_view
+        assert not card_view["modelSelShown"] and not card_view["fpsShown"] and not card_view["metaShown"], card_view
+        assert card_view["stateLabel"] == "状态", card_view
+        assert card_view["matDisplay"] == "none" and card_view["hintDisplay"] == "none", card_view
+        assert card_view["actionChipsDisplay"] == "none", card_view
+        assert card_view["captureDisplay"] == "none" and card_view["initialDisplay"] == "none", card_view
+        assert card_view["cardInsideGraph"] and card_view["detailOpen"] and card_view["leftRight"][1] <= card_view["detailLeft"], card_view
+        shot("m4-model-card.png")
+        print("PASS  查看模型 opens a narrower (465px) read-only card with name row hidden and state bar moved to the top; graph stays visible")
+
+        # 卡片内 Esc 只关闭模型卡片，不导航也不关闭右侧人物卡
+        ws.ev("""
+            (function () {
+              var f = document.getElementById('gmFrame');
+              f.contentWindow.focus();
+              f.contentWindow.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', bubbles: true}));
+              return true;
+            })()
+        """)
+        wait_for(lambda: ws.ev("document.getElementById('graphModel').hidden && !document.getElementById('gmFrame')"), 5, "model card closed by Escape")
+        assert ws.ev("location.pathname") == "/"
+        assert ws.ev("!document.getElementById('graphDetail').hidden && document.getElementById('graphDetail').innerText.indexOf('Cube Bind') >= 0")
         assert ws.ev("document.querySelector('#libTabs button[data-tab=\"characters\"]').classList.contains('on')")
         assert ws.ev("document.querySelectorAll('.g-rel-label').length") == 5
-        print("PASS  查看模型 opens viewer; Escape returns to 人物关系网 with selected character + binding preserved")
+        print("PASS  Escape inside the embedded model closes only the left card; character detail and graph remain")
 
         # 切回模型页签：既有功能仍在
         ws.ev("document.querySelector('#libTabs button[data-tab=\"models\"]').click(); true")
