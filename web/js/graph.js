@@ -49,7 +49,6 @@
     squadBoundaries: {},
     squadLabels: {},
     factionLabels: {},
-    edgeBaseG: null,
     edgeActiveG: null,
     detailSig: '',
     detailCharId: '',
@@ -1000,15 +999,9 @@
       st.factionHalos[p.getAttribute('data-fid')] = p;
     });
 
-    // ---- 关系线基础层 ----
-    var lineHtml = '';
-    st.edges.forEach(function (e) {
-      var a = st.byId[e.source], b = st.byId[e.target];
-      if (!a || !b) return;
-      lineHtml += '<line class="edge-base" x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '"></line>';
-    });
-    edges.innerHTML = '<g id="graphEdgeBase">' + lineHtml + '</g><g id="graphEdgeActive"></g>';
-    st.edgeBaseG = edges.querySelector('#graphEdgeBase');
+    // ---- 关系线层 ----
+    // 只有当前选中人物的关系线才绘制（在 applySelectionUI 中生成），未选中或其他人物的关系线全部隐藏。
+    edges.innerHTML = '<g id="graphEdgeActive"></g>';
     st.edgeActiveG = edges.querySelector('#graphEdgeActive');
 
     // ---- 人物节点 ----

@@ -209,15 +209,15 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
 
         ws.ev("document.querySelector('#libTabs button[data-tab=\"characters\"]').click(); true")
         wait_for(lambda: ws.ev("!document.getElementById('graphView').hidden && document.querySelectorAll('.g-node').length === 191"), 15, "graph visible")
-        counts = ws.ev("({hex: document.querySelectorAll('.g-hex-cell').length, fg: document.querySelectorAll('.g-faction-cells').length, sb: document.querySelectorAll('.g-squad-boundary').length, fb: document.querySelectorAll('.g-faction-boundary').length, e: document.querySelectorAll('.edge-base').length, fl: document.querySelectorAll('.g-faction-label').length, sl: document.querySelectorAll('.g-squad-label').length, img: document.querySelectorAll('.g-node-photo img').length, ph: document.querySelectorAll('.g-node-photo.noimg').length})")
-        assert counts == {"hex": 191, "fg": 14, "sb": 38, "fb": 14, "e": 386, "fl": 14, "sl": 38, "img": 191, "ph": 0}, counts
+        counts = ws.ev("({hex: document.querySelectorAll('.g-hex-cell').length, fg: document.querySelectorAll('.g-faction-cells').length, sb: document.querySelectorAll('.g-squad-boundary').length, fb: document.querySelectorAll('.g-faction-boundary').length, e: document.querySelectorAll('#graphEdges line').length, fl: document.querySelectorAll('.g-faction-label').length, sl: document.querySelectorAll('.g-squad-label').length, img: document.querySelectorAll('.g-node-photo img').length, ph: document.querySelectorAll('.g-node-photo.noimg').length})")
+        assert counts == {"hex": 191, "fg": 14, "sb": 38, "fb": 14, "e": 0, "fl": 14, "sl": 38, "img": 191, "ph": 0}, counts
         assert ws.ev("document.getElementById('graphStage').dataset.lod") == "far", "overview starts at far LOD"
         assert ws.ev("document.body.classList.contains('characters-mode')")
         assert ws.ev("document.querySelector('#sourceFilter').offsetParent === null"), "source filter hidden in graph mode"
         assert ws.ev("window.__errs.length") == 0, ws.ev("window.__errs")
         wait_for(lambda: ws.ev("Array.prototype.every.call(document.querySelectorAll('.g-node-photo img'), function(i){return i.complete && i.naturalWidth > 0;})"), 15, "avatars loaded")
         shot("m4-overview.png")
-        print("PASS  graph view renders 191 hex cells / 191 nodes / 14 factions / 38 squads / 386 edges, overview LOD")
+        print("PASS  graph view renders 191 hex cells / 191 nodes / 14 factions / 38 squads and hides every relation line before selection, overview LOD")
 
         # 势力聚焦 -> 近景
         ws.ev("document.querySelector('.g-faction-label[data-fid=\"F01\"]').click(); true")
@@ -241,6 +241,8 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
         time.sleep(0.4)
         rels = ws.ev("Array.prototype.map.call(document.querySelectorAll('.g-rel-label'), function(e){return e.textContent;})")
         assert rels == ["店长", "情报线人", "同僚", "茶室保镖", "技术员"], rels
+        line_info = ws.ev("({main: document.querySelectorAll('#graphEdges .edge-main').length, glow: document.querySelectorAll('#graphEdges .edge-glow').length, total: document.querySelectorAll('#graphEdges line').length, layers: document.querySelectorAll('#graphEdges > g').length})")
+        assert line_info == {"main": 5, "glow": 5, "total": 10, "layers": 1}, line_info
         labels = ws.ev("Array.prototype.map.call(document.querySelectorAll('.g-node.nbr'), function(e){return e.getAttribute('data-id');}).sort()")
         detail_text = ws.ev("document.getElementById('graphDetail').innerText")
         assert "阿埃莉亚" in detail_text and "白茶花" in detail_text and "尚未绑定模型" in detail_text
@@ -256,6 +258,25 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
         assert ws.ev("window.__errs.length") == 0, ws.ev("window.__errs")
         shot("m4-selected.png")
         print("PASS  search + select aaelia: 5 relation lines labelled 店长/情报线人/同僚/茶室保镖/技术员 centered on current character")
+
+        # 取消选中后关系线与标签全部隐藏；再次选中只恢复该人物自己的关系线
+        ws.ev("""
+            (function () {
+              var vp = document.getElementById('graphViewport');
+              var o = {bubbles: true, cancelable: true, button: 0, clientX: 6, clientY: 6, pointerId: 1};
+              vp.dispatchEvent(new PointerEvent('pointerdown', o));
+              vp.dispatchEvent(new PointerEvent('pointerup', o));
+              return true;
+            })()
+        """)
+        wait_for(lambda: ws.ev("!document.querySelector('.g-node.sel') && document.querySelectorAll('#graphEdges line').length === 0 && document.querySelectorAll('.g-rel-label').length === 0"), 5, "deselect hides relation lines")
+        assert ws.ev("document.querySelectorAll('#graphEdges > g').length") == 1
+        ws.ev("window.MBGraph.selectById('ARC-10-001'); true")
+        wait_for(lambda: ws.ev("!!document.querySelector('.g-node.sel') && document.querySelectorAll('#graphEdges .edge-main').length === 5"), 5, "reselect restores her relation lines")
+        assert ws.ev("document.querySelectorAll('#graphEdges line').length") == 10
+        assert ws.ev("document.querySelectorAll('.g-rel-label').length") == 5
+        assert ws.ev("window.__errs.length") == 0, ws.ev("window.__errs")
+        print("PASS  deselecting hides every relation line; re-selecting aaelia restores only her 5 lines")
 
         # 绑定已有模型
         cube_a = os.path.join(work, "Cube A.glb")

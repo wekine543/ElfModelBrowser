@@ -86,8 +86,6 @@ body.characters-mode .search input { user-select: text; }
 }
 .graph-stage.has-selection .g-faction-boundary:not(.active) { opacity: .5; }
 
-.edge-base { stroke: rgba(255, 255, 255, .34); stroke-width: 1.1; vector-effect: non-scaling-stroke; }
-.graph-stage[data-lod="far"] .edge-base { stroke: rgba(255, 255, 255, .2); }
 .edge-glow { stroke: rgba(255, 255, 255, .5); stroke-width: 11; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .edge-main { stroke: #ffffff; stroke-width: 2.8; stroke-linecap: round; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 4px rgba(255, 255, 255, .95)) drop-shadow(0 1px 4px rgba(30, 50, 74, .35)); }
 
