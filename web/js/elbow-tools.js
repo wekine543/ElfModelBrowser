@@ -462,6 +462,10 @@
           if (!inv) continue;
           skel.bones.push(helper);
           skel.boneInverses.push(inv.clone());
+          // Skeleton.init() sized boneMatrices for the old bone count; grow it
+          // so the helper's slot is written on the first render (headless
+          // thumbnails render a single frame and would otherwise read zeros).
+          if (typeof skel.init === 'function') skel.init();
         }
         helperIndex = skel.bones.indexOf(helper);
         if (helperIndex < 0) continue;

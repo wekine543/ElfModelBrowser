@@ -5054,22 +5054,22 @@
 
   // Body / clothing skinning pipeline: optional elbow weight refinement,
   // volume-preserving DQS skinning and elbow corrective morph targets.
+  // Headless thumbnails run the same pipeline as the live viewer so bent arms
+  // (weight refinement / corrective morphs / twist helpers) render identically.
   function setupSkinPipeline() {
     elbowState = null;
     twistState = null;
     var audit = { dqs: window.__MB_DQS !== false, refinedVerts: 0, refinedMeshes: 0,
                   morphAdded: 0, morphAttached: 0, morphMeshes: 0 };
     window.__MB_SKIN_AUDIT = audit;
-    // Thumbnails only need one 720x900 frame: skip DQS recompiles, elbow
-    // weight refinement and twist-helper weight edits to save startup/GPU work.
-    if (!model || isThumb) return;
+    if (!model) return;
     model.traverse(function (o) {
       if (!o.isSkinnedMesh) return;
       if (window.MBDqsSkinning) window.MBDqsSkinning.enableMesh(o, o.material);
     });
     if (!rigState || !rigState.rig || !window.MBElbowTools) return;
     window.MBElbowTools.refineWeights(model, rigState, audit);
-    if (!isThumb) elbowState = window.MBElbowTools.setupCorrectives(model, rigState, audit);
+    elbowState = window.MBElbowTools.setupCorrectives(model, rigState, audit);
     window.__MB_ELBOW = elbowState;
     twistState = window.MBElbowTools.setupTwistHelpers(model, rigState, audit);
     window.__MB_TWIST = twistState;
@@ -6084,6 +6084,12 @@
       requestAnimationFrame(tick);
       if (!modelLoaded || !lightingReady || shaderWarmupPending) return;
       if (frames === 0) thumbMark('renderStart');
+      // Apply the elbow corrective morphs and forearm twist helpers on the
+      // deferred initial POSE before the first thumbnail frame is drawn.
+      if (window.MBElbowTools) {
+        if (twistState) window.MBElbowTools.updateTwistHelpers(twistState);
+        if (elbowState) window.MBElbowTools.update(elbowState);
+      }
       controls.update();
       syncOverlayVisibility();
       renderer.render(scene, camera);
