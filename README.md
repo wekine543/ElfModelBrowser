@@ -4,6 +4,7 @@
 
 - 当前进度：**M3 完成 + 0.4.30 后台与查看页缩略图改为全身正面（0.4.29 半身镜头高度微调）**
 - 方案文档：[`开发设计文档.md`](开发设计文档.md)
+- 头发模拟交接说明：[`HAIR_SIMULATION_README.md`](HAIR_SIMULATION_README.md)
 - 运行：双击 `publish\ModelBrowser.exe`（单文件，需要 .NET 8 WindowsDesktop 运行时；WebView2 运行时由系统 Edge 提供；转换需要本机 Python 3）
 
 ## 人物关系网（六边形蜂窝）
