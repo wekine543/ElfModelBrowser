@@ -15,6 +15,9 @@ logs/
 _tmp*/
 .pytest_cache/
 
+# 自测脚本生成的界面截图（按需输出到本地 docs 目录，不入库）
+docs/*.png
+
 # Python 缓存（保留 scripts/vendor 下的 .pyd 扩展模块）
 __pycache__/
 *.py[cod]
