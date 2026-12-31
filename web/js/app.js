@@ -1584,9 +1584,25 @@
 
     var cover = document.createElement('div');
     cover.className = 'pose-cover';
-    cover.innerHTML = '<svg viewBox="0 0 64 64" width="46" height="46" aria-hidden="true">' +
+    var coverSvg = '<svg viewBox="0 0 64 64" width="46" height="46" aria-hidden="true">' +
       '<circle cx="32" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2.2"/>' +
       '<path d="M32 22v22M32 28l-14 7M32 28l13-9M32 44l-10 14M32 44l10 14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    if (p.hasThumbnail) {
+      cover.classList.add('has-thumb');
+      var poseImg = document.createElement('img');
+      poseImg.loading = 'lazy';
+      poseImg.alt = p.name || '';
+      poseImg.src = '/api/poses/' + encodeURIComponent(p.id) + '/thumb?t=' + encodeURIComponent(token) +
+                    '&v=' + encodeURIComponent(String(p.thumbVersion || 0));
+      poseImg.addEventListener('error', function () {
+        cover.classList.remove('has-thumb');
+        if (poseImg.parentNode === cover) cover.removeChild(poseImg);
+        cover.insertAdjacentHTML('afterbegin', coverSvg);
+      });
+      cover.appendChild(poseImg);
+    } else {
+      cover.innerHTML = coverSvg;
+    }
     var tag = document.createElement('span');
     tag.className = 'motion-dur pose-tag';
     tag.textContent = 'POSE';
@@ -1667,7 +1683,7 @@
     grid.innerHTML = '';
     $('libSub').textContent = poses.length
       ? '共 ' + poses.length + ' 个 POSE' + (list.length !== poses.length ? ' · 当前显示 ' + list.length + ' 个' : '') +
-        ' · 独立保存在 data\\poses · 在查看页播放动作时暂停并点「截取姿态」入库 · 在查看页对当前模型点「设为初始」并按模型独立保存，同时更新该模型缩略图'
+        ' · 独立保存在 data\\poses · 在查看页播放动作时暂停并点「截取姿态」入库（同时截取画面作为 POSE 缩略图）· 在查看页对当前模型点「设为初始」并按模型独立保存，同时更新该模型缩略图'
       : '还没有 POSE';
 
     if (!poses.length) {

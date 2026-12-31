@@ -3054,6 +3054,15 @@
       restHip: rig.rest.hip.p.toArray(),
       bones: bones
     };
+    // Render the frozen frame before capturing so the POSE keeps its own cover
+    // image, using the same 720x900 composition as the initial-POSE thumbnail.
+    var thumbBlob = null;
+    try {
+      var thumbPng = renderThumbnailPngFromViewer();
+      if (thumbPng) thumbBlob = dataUrlToBlob(thumbPng);
+    } catch (e) {
+      console.warn('pose thumbnail render failed', e);
+    }
     var rid = modelId, seq = modelSeq;
     var reqSeq = ++poseCaptureSeq;
     poseCaptureBusy = true;
@@ -3063,12 +3072,29 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }).then(function (res) {
-      if (reqSeq === poseCaptureSeq) poseCaptureBusy = false;
-      if (rid !== modelId || seq !== modelSeq || reqSeq !== poseCaptureSeq) return;
-      syncPoseBar();
+      if (rid !== modelId || seq !== modelSeq || reqSeq !== poseCaptureSeq) {
+        if (reqSeq === poseCaptureSeq) poseCaptureBusy = false;
+        return null;
+      }
       var pose = res && res.pose;
-      showToast('已截取姿态「' + ((pose && pose.name) || 'POSE') + '」到 POSE 库');
-      loadPoseOptions();
+      if (!pose || !pose.id) throw new Error('返回数据缺少姿态 id');
+      var upload = thumbBlob
+        ? api('/api/poses/' + encodeURIComponent(pose.id) + '/thumbnail', {
+            method: 'POST',
+            headers: { 'Content-Type': 'image/png' },
+            body: thumbBlob
+          }).then(function () { return null; }, function (e) { return e || new Error('上传失败'); })
+        : Promise.resolve(new Error('本地缩略图渲染失败'));
+      return upload.then(function (thumbErr) {
+        if (reqSeq === poseCaptureSeq) poseCaptureBusy = false;
+        if (rid !== modelId || seq !== modelSeq || reqSeq !== poseCaptureSeq) return;
+        syncPoseBar();
+        loadPoseOptions();
+        var msg = '已截取姿态「' + (pose.name || 'POSE') + '」到 POSE 库';
+        showToast(thumbErr
+          ? msg + '，但缩略图生成失败：' + (thumbErr && thumbErr.message ? thumbErr.message : thumbErr)
+          : msg + '，已生成缩略图');
+      });
     }).catch(function (e) {
       if (reqSeq === poseCaptureSeq) poseCaptureBusy = false;
       if (rid !== modelId || seq !== modelSeq || reqSeq !== poseCaptureSeq) return;
@@ -6030,6 +6056,22 @@
       /* keep cached hair/BGM values when settings are unavailable */
     });
     viewerCfgReady = Promise.all([viewerCfgReady, pSettings]);
+  }
+  // Headless POSE thumbnails (?thumb=1&pose=<id>) render that POSE on the
+  // requested model instead of the model's own initial POSE.
+  var thumbPoseId = isThumb ? (params.get('pose') || '').trim() : '';
+  if (thumbPoseId && !ID_RX.test(thumbPoseId)) thumbPoseId = '';
+  if (thumbPoseId) {
+    // Override only after the model's own viewer-state has been applied so the
+    // requested POSE always wins over the model's initial POSE.
+    viewerCfgReady = viewerCfgReady.then(function () {
+      return api('/api/poses/' + encodeURIComponent(thumbPoseId) + '/data').then(function (data) {
+        if (data && data.bones) {
+          posePayloadCache[thumbPoseId] = data;
+          initialPoseId = thumbPoseId;
+        }
+      }).catch(function () { /* keep the model's own initial POSE or rest pose */ });
+    });
   }
   var fpsFrames = 0;
   var fpsSinceMs = 0;

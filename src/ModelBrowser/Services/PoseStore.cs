@@ -19,6 +19,9 @@ public sealed class PoseRecord
     public string? SourceMotionId { get; set; }
     public string? SourceMotionName { get; set; }
     public double SourceTime { get; set; }
+    /// <summary>Derived from thumbnail.png on disk; refreshed on every read.</summary>
+    public bool HasThumbnail { get; set; }
+    public long ThumbVersion { get; set; }
 }
 
 /// <summary>
@@ -67,6 +70,7 @@ public sealed class PoseStore
     private string DirOf(string id) => Path.Combine(_root, id);
     private string RecordPath(string id) => Path.Combine(DirOf(id), "pose.json");
     private string PayloadPath(string id) => Path.Combine(DirOf(id), "pose.bin");
+    public string ThumbPath(string id) => Path.Combine(DirOf(id), "thumbnail.png");
 
     // ------------------------------------------------------------------ API --
 
@@ -105,6 +109,21 @@ public sealed class PoseStore
             rec.Name = name;
             AtomicFile.WriteJson(RecordPath(id), rec);
             return rec;
+        }
+    }
+
+    /// <summary>Atomically store a 720x900 thumbnail rendered by the live viewer or headless page.</summary>
+    public PoseRecord? SaveThumbnail(string id, byte[] png, int width, int height)
+    {
+        if (!IsValidId(id)) return null;
+        lock (_gate)
+        {
+            if (!Directory.Exists(DirOf(id))) return null;
+            var path = ThumbPath(id);
+            var tmp = path + ".new";
+            File.WriteAllBytes(tmp, png);
+            File.Move(tmp, path, overwrite: true);
+            return ReadRecord(id);
         }
     }
 
@@ -276,6 +295,15 @@ public sealed class PoseStore
             var rec = JsonSerializer.Deserialize<PoseRecord>(File.ReadAllText(path, Encoding.UTF8), AtomicFile.JsonRead);
             if (rec == null) return null;
             rec.Id = id;
+            rec.HasThumbnail = false;
+            rec.ThumbVersion = 0;
+            var thumb = ThumbPath(id);
+            if (File.Exists(thumb))
+            {
+                var ti = new FileInfo(thumb);
+                rec.HasThumbnail = ti.Length > 0;
+                rec.ThumbVersion = new DateTimeOffset(ti.LastWriteTimeUtc).ToUnixTimeMilliseconds();
+            }
             return rec;
         }
         catch (Exception ex)
