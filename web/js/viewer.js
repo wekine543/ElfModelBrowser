@@ -2181,9 +2181,16 @@
       chips.hidden = true;
       return;
     }
-    chips.hidden = false;
-    if (!animClips) return;
+    if (!animClips) {
+      chips.hidden = true;
+      return;
+    }
+    var shown = 0;
     animClips.forEach(function (clip, i) {
+      // Actions applied from the motion library are controlled by the
+      // dropdown and play/pause only; selecting one must not add a temporary
+      // shortcut chip to the action bar. Model-embedded clips keep their labels.
+      if (animMotionIds && animMotionIds[i]) return;
       var item = document.createElement('span');
       item.className = 'ab-item' + (i === animClipIndex ? ' active' : '');
       var btn = document.createElement('button');
@@ -2193,7 +2200,9 @@
       btn.addEventListener('click', function () { selectAnimClip(i); });
       item.appendChild(btn);
       chips.appendChild(item);
+      shown++;
     });
+    chips.hidden = shown === 0;
   }
 
   function selectAnimClip(i) {
