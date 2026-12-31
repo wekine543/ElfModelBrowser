@@ -379,6 +379,8 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
         ws.ev("document.getElementById('gdRaritySave').click(); true")
         wait_for(lambda: ws.ev("!document.getElementById('gdRaritySelect') && document.querySelector('#gdRarityOpen span').textContent === 'SSR'"), 10, "rarity saved as SSR")
         wait_for(lambda: "已将「阿埃莉亚」的稀有度设为 SSR" in ws.ev("document.getElementById('toast').textContent"), 5, "rarity toast")
+        # 边框颜色有 0.15s 过渡，等它变成 SSR 金色后再读取。
+        wait_for(lambda: ws.ev("getComputedStyle(document.querySelector('.g-node[data-id=\"ARC-10-001\"] .g-node-card')).borderTopColor") == "rgb(255, 179, 71)", 3, "SSR gold border")
         rar_ssr = ws.ev("""({
           rar: document.querySelector('.g-node[data-id="ARC-10-001"]').getAttribute('data-rarity'),
           cls: document.querySelector('.g-node[data-id="ARC-10-001"]').className,
@@ -421,7 +423,7 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
         wait_for(lambda: ws.ev("!document.getElementById('gdRaritySelect') && document.querySelector('#gdRarityOpen span').textContent === 'R'"), 10, "rarity restored to R")
         assert ws.ev("document.querySelector('.g-node[data-id=\"ARC-10-001\"]').getAttribute('data-rarity')") == "R"
         assert ws.ev("document.querySelector('.g-node[data-id=\"ARC-10-001\"]').className.indexOf('rar-r') >= 0")
-        assert ws.ev("getComputedStyle(document.querySelector('.g-node[data-id=\"ARC-10-001\"] .g-node-card')).borderTopColor") == "rgb(106, 167, 255)"
+        wait_for(lambda: ws.ev("getComputedStyle(document.querySelector('.g-node[data-id=\"ARC-10-001\"] .g-node-card')).borderTopColor") == "rgb(106, 167, 255)", 3, "R blue border restored")
         assert next(f["value"] for f in next(c for c in http_json("/api/cards")[1]["cards"] if c["id"] == "ARC-10-001")["header"] if f["label"] == "稀有度") == "R"
         assert ws.ev("window.__errs.length") == 0, ws.ev("window.__errs")
         print("PASS  graph borders are SSR gold / SR purple / R blue; sidebar rarity editor offers SSR/SR/R, saves, cancels and syncs node + card")
@@ -519,7 +521,7 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
         ws.ev("document.getElementById('cardsImportGo').click(); true")
         wait_for(lambda: ws.ev("!document.getElementById('modalMask').hidden && document.getElementById('modalTitle').textContent === '导入结果'"), 10, "relation result modal")
         res_txt = ws.ev("document.getElementById('modalBody').innerText")
-        assert "关系网有 2 条无效内容" in res_txt and "不存在的人" in res_txt and "格式错误条目" in res_txt, res_txt
+        assert "有 2 条提示，部分内容未生效" in res_txt and "不存在的人" in res_txt and "格式错误条目" in res_txt, res_txt
         assert "更新" in res_txt and "位人物的关系网" in res_txt, res_txt
         ws.ev("document.querySelector('#modalFoot button').click(); true")
         wait_for(lambda: ws.ev("document.getElementById('modalMask').hidden"), 5, "result modal closed")
