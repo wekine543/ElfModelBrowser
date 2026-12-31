@@ -437,6 +437,9 @@
   var animAction = null;
   var animClipIndex = -1;
   var animPlaying = false;
+  var dockAutoHidden = false;
+  var dockPointerIn = true;
+  var dockHideTimer = null;
   var animSeeking = false;
   var animPointerSeeking = false;
   var animSeekHoldTimer = 0;
@@ -447,11 +450,18 @@
   var extMotions = null;
   var extMotionCache = {};
   var extMotionPending = false;
+  var extMotionPendingId = '';
+  var extMotionError = false;
   var extPoses = null;
   var extPosePending = false;
+  var extPosePendingId = '';
+  var poseLoadError = false;
   var posePayloadCache = {};
   var initialPoseId = '';
   var appliedPoseId = '';
+  var poseSelection = '';
+  var animOwnMotions = [];
+  var dockTab = 'motion';
   var poseCaptureBusy = false;
   var pendingInitialPoseId = '';
   var poseInitialBusy = false;
@@ -1845,14 +1855,11 @@
 
   function hideBgmBar() {
     var box = $('bgmBox');
-    var sep = $('bgmSep');
     if (box) box.hidden = true;
-    if (sep) sep.hidden = true;
   }
 
   function showBgmBar(info) {
     var box = $('bgmBox');
-    var sep = $('bgmSep');
     var nm = $('bgmName');
     var title = info.name || '背景音乐';
     if (nm) {
@@ -1860,7 +1867,6 @@
       nm.title = '背景音乐：' + title;
     }
     if (box) box.hidden = false;
-    if (sep) sep.hidden = false;
     syncBgmVolumeUi();
   }
 
@@ -1939,27 +1945,31 @@
   }
 
   // Model-extracted motions appear as built-in clips on their source model;
-  // map their motion records back to clip indexes so their bound music works too.
+  // map their motion records back to clip indexes so their bound music and
+  // cover thumbnails work too.
   function applyOwnMotionBgms(list) {
     if (!animClips || !rigState || !rigState.rig) return;
     var changed = false;
     for (var i = 0; i < list.length; i++) {
       var m = list[i];
       if (!m || m.sourceModelId !== modelId) continue;
-      if (!bgmFromMotionRecord(m)) continue;
       var idx = -1;
       if (m.legacyKey) {
         var mm = /^glb\|[^|]+\|(\d+)$/.exec(m.legacyKey);
         if (mm) idx = parseInt(mm[1], 10);
       }
-      if (idx < 0 || idx >= animClips.length) {
+      if (idx < 0 || idx >= animClips.length || animMotionIds[idx]) {
         for (var k = 0; k < animClips.length; k++) {
+          if (animMotionIds && animMotionIds[k]) continue;
           var cn = animClips[k] && animClips[k].name;
           if (cn && (cn === m.name || cn === m.originalName)) { idx = k; break; }
         }
       }
-      if (idx < 0 || idx >= animClips.length) continue;
-      animBgms[idx] = bgmFromMotionRecord(m);
+      if (idx < 0 || idx >= animClips.length || animMotionIds[idx]) continue;
+      animOwnMotions[idx] = m;
+      var bgm = bgmFromMotionRecord(m);
+      if (!bgm) continue;
+      animBgms[idx] = bgm;
       changed = true;
     }
     if (changed && animClipIndex >= 0 && animBgms[animClipIndex]) applyBgmForClip(false);
@@ -1982,6 +1992,7 @@
     stopBgm(true);
     animBgms = [];
     animMotionIds = [];
+    animOwnMotions = [];
     if (animMixer) animMixer.stopAllAction();
     animMixer = null;
     animAction = null;
@@ -1999,32 +2010,28 @@
     extMotions = null;
     extMotionCache = {};
     extMotionPending = false;
+    extMotionPendingId = '';
+    extMotionError = false;
     extPoses = null;
     extPosePending = false;
+    extPosePendingId = '';
+    poseLoadError = false;
     poseCaptureBusy = false;
     poseInitialBusy = false;
     poseCaptureSeq++;
     motionThumbPending = {};
     motionThumbDone = {};
     appliedPoseId = '';
+    poseSelection = '';
     pendingInitialPoseId = '';
     clearHairSystem();
     var bar = $('animBar');
     if (bar) bar.hidden = true;
-    var chips = $('abChips');
-    if (chips) chips.innerHTML = '';
-    var sel = $('abExt');
-    if (sel) {
-      sel.onchange = null;
-      sel.innerHTML = '';
-      sel.disabled = true;
-    }
-    var poseSel = $('abPose');
-    if (poseSel) {
-      poseSel.onchange = null;
-      poseSel.innerHTML = '';
-      poseSel.disabled = true;
-    }
+    document.body.classList.remove('anim-dock');
+    var motionStrip = $('abMotionStrip');
+    if (motionStrip) motionStrip.innerHTML = '';
+    var poseStrip = $('abPoseStrip');
+    if (poseStrip) poseStrip.innerHTML = '';
     var poseCap = $('abPoseCapture');
     if (poseCap) { poseCap.disabled = true; poseCap.textContent = '截取姿态'; }
     var poseDef = $('abPoseDefault');
@@ -2148,74 +2155,354 @@
   }
 
   function updateAnimBar() {
-    var items = $('abChips') ? $('abChips').querySelectorAll('.ab-item') : [];
-    for (var i = 0; i < items.length; i++) {
-      items[i].classList.toggle('active', !appliedPoseId && i === animClipIndex);
-    }
     var play = $('abPlay');
     if (play) play.textContent = animPlaying ? '暂停' : '播放';
+    updateDockActive();
     syncAnimProgress(true);
+    syncDockAutoHide();
   }
 
   function updateAnimBarVisibility() {
     var bar = $('animBar');
     if (!bar) return;
     var hasClips = !!(animClips && animClips.length);
-    var hasRig = !!(rigState && rigState.hasSkin);
-    var mainIds = ['abMainLabel', 'abPlay', 'abChips'];
-    for (var i = 0; i < mainIds.length; i++) {
-      var mel = $(mainIds[i]);
-      if (mel) mel.style.display = hasClips ? '' : 'none';
+    var hasSkin = !!(rigState && rigState.hasSkin);
+    // 控制行常驻：没有可播放动作时播放按钮置灰，避免选动作前后底栏高度跳动。
+    var play = $('abPlay');
+    if (play) {
+      play.style.display = '';
+      play.disabled = !hasClips;
     }
-    var extIds = ['abSelectLine', 'abPoseCapture', 'abPoseDefault'];
-    for (var j = 0; j < extIds.length; j++) {
-      var eel = $(extIds[j]);
-      if (eel) eel.style.display = hasRig ? '' : 'none';
-    }
-    bar.hidden = isThumb || !hasRig;
+    bar.hidden = isThumb || !hasSkin;
+    document.body.classList.toggle('anim-dock', !bar.hidden);
+    syncDockAutoHide();
   }
 
-  function renderAnimChips() {
-    var chips = $('abChips');
-    if (!chips) return;
-    chips.innerHTML = '';
-    // The embedded model card is view-only: replaying or switching motions
-    // must not accumulate shortcut buttons that cover the model viewport.
-    if (isEmbed) {
-      chips.hidden = true;
-      return;
+  // ---- bottom dock: motion and POSE card strips with thumbnails -----------
+  function dockMotionIcon() {
+    return '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">' +
+      '<path d="M8 5.5v13l11-6.5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>';
+  }
+
+  function dockPoseIcon() {
+    return '<svg viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">' +
+      '<circle cx="32" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="3"/>' +
+      '<path d="M32 22v22M32 28l-14 7M32 28l13-9M32 44l-10 14M32 44l10 14" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
+
+  function formatDockDur(sec) {
+    sec = Number(sec);
+    if (!isFinite(sec) || sec <= 0) return '';
+    if (sec >= 60) {
+      var m = Math.floor(sec / 60);
+      var s = Math.round(sec % 60);
+      return m + ':' + (s < 10 ? '0' : '') + s;
     }
-    if (!animClips) {
-      chips.hidden = true;
+    return (sec < 10 ? sec.toFixed(1) : String(Math.round(sec))) + 's';
+  }
+
+  function makeDockCard(opts) {
+    var card = document.createElement('div');
+    card.className = 'dock-card' + (opts.cls ? ' ' + opts.cls : '') +
+      (opts.active ? ' active' : '') + (opts.busy ? ' busy' : '');
+    card.setAttribute('role', 'option');
+    card.setAttribute('aria-selected', opts.active ? 'true' : 'false');
+    card.tabIndex = 0;
+    if (opts.title) card.title = opts.title;
+    var thumb = document.createElement('div');
+    thumb.className = 'dock-thumb';
+    thumb.innerHTML = opts.iconSvg || '';
+    if (opts.thumbUrl) {
+      var img = document.createElement('img');
+      img.alt = '';
+      img.draggable = false;
+      img.addEventListener('error', function () { if (img.parentNode) img.parentNode.removeChild(img); });
+      img.src = opts.thumbUrl;
+      thumb.appendChild(img);
+    }
+    if (opts.initBadge) {
+      var ib = document.createElement('span');
+      ib.className = 'dock-init';
+      ib.textContent = '初始';
+      thumb.appendChild(ib);
+    }
+    if (opts.durText) {
+      var db = document.createElement('span');
+      db.className = 'dock-dur';
+      db.textContent = opts.durText;
+      thumb.appendChild(db);
+    }
+    card.appendChild(thumb);
+    var nm = document.createElement('div');
+    nm.className = 'dock-name';
+    nm.textContent = opts.name || '';
+    card.appendChild(nm);
+    if (opts.onPick) {
+      card.addEventListener('click', opts.onPick);
+      card.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); opts.onPick(); }
+      });
+    }
+    return card;
+  }
+
+  function appendDockHint(strip, text) {
+    var hint = document.createElement('div');
+    hint.className = 'dock-empty';
+    hint.textContent = text;
+    strip.appendChild(hint);
+  }
+
+  function renderMotionStrip() {
+    var strip = $('abMotionStrip');
+    if (!strip) return;
+    strip.innerHTML = '';
+    if (rigState && rigState.hasSkin && !rigState.rig) {
+      appendDockHint(strip, '此模型缺少骨骼父子信息，需重新导入旧格式 CUA 导出后使用动作库');
       return;
     }
     var shown = 0;
-    animClips.forEach(function (clip, i) {
-      // Actions applied from the motion library are controlled by the
-      // dropdown and play/pause only; selecting one must not add a temporary
-      // shortcut chip to the action bar. Model-embedded clips keep their labels.
-      if (animMotionIds && animMotionIds[i]) return;
-      var item = document.createElement('span');
-      item.className = 'ab-item' + (i === animClipIndex ? ' active' : '');
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = (animLabels && animLabels[i]) || clip.name || ('动作 ' + (i + 1));
-      btn.title = '切换动作：' + btn.textContent;
-      btn.addEventListener('click', function () { selectAnimClip(i); });
-      item.appendChild(btn);
-      chips.appendChild(item);
-      shown++;
+    if (animClips) {
+      for (var i = 0; i < animClips.length; i++) {
+        if (animMotionIds && animMotionIds[i]) continue;
+        var clip = animClips[i];
+        var own = animOwnMotions[i] || null;
+        var label = (animLabels && animLabels[i]) || (clip && clip.name) || ('动作 ' + (i + 1));
+        var dur = formatDockDur(clip && clip.duration);
+        var url = (own && own.hasThumbnail)
+          ? '/api/motions/' + encodeURIComponent(own.id) + '/thumb?t=' + encodeURIComponent(token) +
+            '&v=' + encodeURIComponent(String(own.thumbVersion || 0))
+          : '';
+        var card = makeDockCard({
+          cls: 'motion-card',
+          name: label,
+          thumbUrl: url,
+          iconSvg: dockMotionIcon(),
+          durText: dur,
+          active: !appliedPoseId && !!animAction && i === animClipIndex,
+          title: '模型自带动作：' + label + (dur ? ' · ' + dur : ''),
+          onPick: (function (idx) { return function () { selectAnimClip(idx); }; })(i)
+        });
+        card.dataset.clip = String(i);
+        strip.appendChild(card);
+        shown++;
+      }
+    }
+    if (extMotions === null) {
+      if (!shown) appendDockHint(strip, extMotionError ? '动作库不可用' : '动作库加载中…');
+      return;
+    }
+    var playingId = (!appliedPoseId && animAction && animClips && animClipIndex >= 0 && animMotionIds)
+      ? animMotionIds[animClipIndex] : '';
+    var list = extMotions || [];
+    for (var j = 0; j < list.length; j++) {
+      (function (m) {
+        var dur = formatDockDur(m.duration);
+        var url2 = m.hasThumbnail
+          ? '/api/motions/' + encodeURIComponent(m.id) + '/thumb?t=' + encodeURIComponent(token) +
+            '&v=' + encodeURIComponent(String(m.thumbVersion || 0))
+          : '';
+        var nm = m.name || '动作';
+        var tip = '动作库动作：' + (m.sourceModelName ? m.sourceModelName + ' · ' : '') + nm +
+          (m.frames ? ' · ' + m.frames + ' 帧' : '') + (dur ? ' · ' + dur : '');
+        var card2 = makeDockCard({
+          cls: 'motion-card',
+          name: nm,
+          thumbUrl: url2,
+          iconSvg: dockMotionIcon(),
+          durText: dur,
+          active: playingId === m.id,
+          busy: extMotionPending && extMotionPendingId === m.id,
+          title: tip,
+          onPick: function () { pickExtMotion(m.id); }
+        });
+        card2.dataset.motion = m.id;
+        strip.appendChild(card2);
+        shown++;
+      })(list[j]);
+    }
+    if (!shown) appendDockHint(strip, '动作库为空（主界面「动作库」可导入 .p2cm）');
+  }
+
+  function renderPoseStrip() {
+    var strip = $('abPoseStrip');
+    if (!strip) return;
+    strip.innerHTML = '';
+    if (rigState && rigState.hasSkin && !rigState.rig) {
+      appendDockHint(strip, '此模型缺少骨骼父子信息，需重新导入旧格式 CUA 导出后使用 POSE 库');
+      return;
+    }
+    var restCard = makeDockCard({
+      cls: 'pose-card rest-card',
+      name: '恢复原始姿态',
+      iconSvg: dockPoseIcon(),
+      active: !appliedPoseId && poseSelection === '__rest__',
+      title: '恢复模型原始姿态（通常是 T-Pose）',
+      onPick: function () { restoreRestPose(); }
     });
-    chips.hidden = shown === 0;
+    restCard.dataset.pose = '__rest__';
+    strip.appendChild(restCard);
+    if (extPoses === null) {
+      appendDockHint(strip, poseLoadError ? 'POSE 库不可用' : 'POSE 库加载中…');
+      return;
+    }
+    if (poseLoadError) {
+      appendDockHint(strip, 'POSE 库不可用');
+      return;
+    }
+    var list = extPoses || [];
+    if (!list.length) {
+      appendDockHint(strip, 'POSE 库为空（暂停动作后可截取姿态）');
+      return;
+    }
+    for (var i = 0; i < list.length; i++) {
+      (function (p) {
+        var url = p.hasThumbnail
+          ? '/api/poses/' + encodeURIComponent(p.id) + '/thumb?t=' + encodeURIComponent(token) +
+            '&v=' + encodeURIComponent(String(p.thumbVersion || 0))
+          : '';
+        var card = makeDockCard({
+          cls: 'pose-card',
+          name: p.name || 'POSE',
+          thumbUrl: url,
+          iconSvg: dockPoseIcon(),
+          initBadge: p.id === initialPoseId,
+          active: appliedPoseId === p.id,
+          busy: extPosePending && extPosePendingId === p.id,
+          title: (p.name || 'POSE') + (p.sourceModelName ? ' · 来源模型：' + p.sourceModelName : '') +
+            (p.id === initialPoseId ? ' · 当前初始 POSE' : ''),
+          onPick: function () { pickPose(p.id); }
+        });
+        card.dataset.pose = p.id;
+        strip.appendChild(card);
+      })(list[i]);
+    }
+  }
+
+  function updateDockActive() {
+    var strip = $('abMotionStrip');
+    if (strip) {
+      var cards = strip.querySelectorAll('.dock-card');
+      for (var i = 0; i < cards.length; i++) {
+        var c = cards[i];
+        var active = false;
+        if (c.dataset.clip !== undefined) {
+          active = !appliedPoseId && !!animAction && Number(c.dataset.clip) === animClipIndex;
+        } else if (c.dataset.motion !== undefined) {
+          active = !appliedPoseId && !!animAction && !!animMotionIds && animClipIndex >= 0 &&
+            animMotionIds[animClipIndex] === c.dataset.motion;
+        }
+        c.classList.toggle('active', active);
+        c.setAttribute('aria-selected', active ? 'true' : 'false');
+      }
+    }
+    var pstrip = $('abPoseStrip');
+    if (pstrip) {
+      var pcards = pstrip.querySelectorAll('.dock-card');
+      for (var j = 0; j < pcards.length; j++) {
+        var pc = pcards[j];
+        var pid = pc.dataset.pose || '';
+        var pact = appliedPoseId ? (pid === appliedPoseId) : (pid === '__rest__' && poseSelection === '__rest__');
+        pc.classList.toggle('active', pact);
+        pc.setAttribute('aria-selected', pact ? 'true' : 'false');
+      }
+    }
+  }
+
+  function setDockTab(tab) {
+    dockTab = tab === 'pose' ? 'pose' : 'motion';
+    var mBtn = $('dockTabMotion');
+    var pBtn = $('dockTabPose');
+    var mPane = $('dockMotionPane');
+    var pPane = $('dockPosePane');
+    if (mBtn) {
+      mBtn.classList.toggle('active', dockTab === 'motion');
+      mBtn.setAttribute('aria-selected', dockTab === 'motion' ? 'true' : 'false');
+    }
+    if (pBtn) {
+      pBtn.classList.toggle('active', dockTab === 'pose');
+      pBtn.setAttribute('aria-selected', dockTab === 'pose' ? 'true' : 'false');
+    }
+    if (mPane) mPane.hidden = dockTab !== 'motion';
+    if (pPane) pPane.hidden = dockTab !== 'pose';
+    // POSE 页签只看姿态，播放 / 进度 / 音量控制条一并隐藏。
+    var ctrl = $('dockCtrl');
+    if (ctrl) ctrl.hidden = dockTab === 'pose';
+  }
+
+  // 鼠标在底栏上滚动滚轮时，把上下滚动转成当前卡片条的左右滚动。
+  function bindDockWheel() {
+    var bar = $('animBar');
+    if (!bar) return;
+    bar.addEventListener('wheel', function (e) {
+      if (e.target && e.target.closest && e.target.closest('#dockCtrl')) return;
+      var strip = $(dockTab === 'pose' ? 'abPoseStrip' : 'abMotionStrip');
+      if (!strip || strip.scrollWidth <= strip.clientWidth + 1) return;
+      var delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (e.deltaMode === 1) delta *= 16;
+      else if (e.deltaMode === 2) delta *= strip.clientWidth;
+      if (!delta) return;
+      e.preventDefault();
+      strip.scrollLeft += delta;
+    }, { passive: false });
+  }
+
+  // 播放中鼠标离开底栏自动隐藏，鼠标靠近屏幕底部再滑出（类似 Windows 自动隐藏任务栏）。
+  var DOCK_HOT = 140;        // 可见时底栏 + 悬浮控制条 + 帮助图标的热区高度
+  var DOCK_EDGE = 72;        // 隐藏后鼠标接近屏幕底部多少像素触发显示（普通页与嵌入卡片一致）
+  var DOCK_HIDE_DELAY = 100; // 离开后极短延迟，避免路过瞬间抖动，反应接近即时
+
+  function setDockAutoHidden(hidden) {
+    if (dockAutoHidden === hidden) return;
+    dockAutoHidden = hidden;
+    document.body.classList.toggle('dock-auto-hidden', hidden);
+  }
+
+  function syncDockAutoHide() {
+    var bar = $('animBar');
+    if (!bar || bar.hidden || isThumb || !animPlaying || dockPointerIn) {
+      if (dockHideTimer) { clearTimeout(dockHideTimer); dockHideTimer = null; }
+      setDockAutoHidden(false);
+      return;
+    }
+    if (dockAutoHidden || dockHideTimer) return;
+    dockHideTimer = setTimeout(function () {
+      dockHideTimer = null;
+      if (animPlaying && !dockPointerIn && !isThumb) setDockAutoHidden(true);
+    }, DOCK_HIDE_DELAY);
+  }
+
+  function bindDockAutoHide() {
+    if (isThumb) return;
+    var hot = DOCK_HOT;
+    window.addEventListener('mousemove', function (e) {
+      var h = window.innerHeight || document.documentElement.clientHeight;
+      var fromBottom = h - e.clientY;
+      var overDock = !!(e.target && e.target.closest && e.target.closest('#animBar, #helpTip'));
+      var atEdge = fromBottom <= DOCK_EDGE;
+      dockPointerIn = atEdge || overDock || (!dockAutoHidden && fromBottom <= hot);
+      if (atEdge || overDock) {
+        if (dockHideTimer) { clearTimeout(dockHideTimer); dockHideTimer = null; }
+        setDockAutoHidden(false);
+      } else {
+        syncDockAutoHide();
+      }
+    });
+    window.addEventListener('mouseout', function (e) {
+      if (e.relatedTarget || e.toElement) return;
+      dockPointerIn = false;
+      syncDockAutoHide();
+    });
+    window.addEventListener('blur', function () {
+      dockPointerIn = false;
+      syncDockAutoHide();
+    });
   }
 
   function selectAnimClip(i) {
     if (!animMixer || !animClips || i < 0 || i >= animClips.length) return;
-    if (appliedPoseId) {
-      appliedPoseId = '';
-      var poseSel = $('abPose');
-      if (poseSel) poseSel.value = '';
-    }
+    if (appliedPoseId) appliedPoseId = '';
+    poseSelection = '';
     if (animAction) animAction.stop();
     animClipIndex = i;
     animAction = animMixer.clipAction(animClips[i]);
@@ -2319,7 +2606,7 @@
     } else if (entry.bgm) {
       animBgms[idx] = entry.bgm;
     }
-    renderAnimChips();
+    renderMotionStrip();
     updateAnimBarVisibility();
     selectAnimClip(idx);
   }
@@ -2473,61 +2760,47 @@
     };
   }
 
-  function onExtMotionChange() {
-    var sel = $('abExt');
-    if (!sel || !sel.value || extMotionPending) return;
-    var key = sel.value;
+  function pickExtMotion(key) {
+    if (!key || extMotionPending) return;
     var info = findExtMotion(key);
-    if (!info) { sel.value = ''; return; }
+    if (!info) return;
     if (extMotionCache[key]) {
       addExternalClip(extMotionCache[key]);
-      sel.value = '';
       return;
     }
-    if (!key) { sel.value = ''; return; }
+    var rid = modelId, seq = modelSeq;
     extMotionPending = true;
-    sel.disabled = true;
+    extMotionPendingId = key;
+    renderMotionStrip();
     api('/api/motions/' + encodeURIComponent(key) + '/data').then(function (data) {
+      if (rid !== modelId || seq !== modelSeq) return;
       extMotionPending = false;
-      if (document.body.contains(sel)) { sel.disabled = false; sel.value = ''; }
+      extMotionPendingId = '';
       try {
         var entry = buildExternalMotionClip(data, info);
         extMotionCache[key] = entry;
         addExternalClip(entry);
       } catch (e) {
+        renderMotionStrip();
         showToast('动作不可用：' + (e && e.message ? e.message : e));
       }
     }).catch(function (e) {
+      if (rid !== modelId || seq !== modelSeq) return;
       extMotionPending = false;
-      if (document.body.contains(sel)) { sel.disabled = false; sel.value = ''; }
+      extMotionPendingId = '';
+      renderMotionStrip();
       showToast('载入动作失败：' + (e && e.message ? e.message : e));
     });
   }
 
   function setupExternalMotionUI() {
-    var sel = $('abExt');
-    if (!sel) return;
-    sel.onchange = null;
-    sel.innerHTML = '';
-    sel.disabled = true;
-    var opt = document.createElement('option');
-    opt.value = '';
-    if (!rigState || !rigState.hasSkin) {
-      opt.textContent = '无骨骼';
-      sel.appendChild(opt);
+    extMotions = null;
+    extMotionError = false;
+    renderMotionStrip();
+    if (!rigState || !rigState.hasSkin || !rigState.rig) {
       updateAnimBarVisibility();
       return;
     }
-    if (!rigState.rig) {
-      opt.textContent = '需重新导入此模型';
-      sel.title = '此模型由旧版转换器导入，缺少骨骼父子信息；重新导入原旧格式 CUA 导出即可使用动作库';
-      sel.appendChild(opt);
-      updateAnimBarVisibility();
-      return;
-    }
-    opt.textContent = '加载中…';
-    sel.appendChild(opt);
-    sel.title = '把动作库中的动作套用到当前模型';
     var rid = modelId;
     api('/api/motions').then(function (res) {
       if (rid !== modelId) return;
@@ -2537,52 +2810,13 @@
         return m && m.id && m.sourceModelId !== modelId;
       });
       extMotions = list;
-      sel.innerHTML = '';
-      if (!list.length) {
-        var none = document.createElement('option');
-        none.value = '';
-        none.textContent = '动作库为空（主界面「动作库」可导入 .p2cm）';
-        sel.appendChild(none);
-        sel.disabled = true;
-        updateAnimBarVisibility();
-        return;
-      }
-      var ph = document.createElement('option');
-      ph.value = '';
-      ph.textContent = '套用动作库动作…';
-      sel.appendChild(ph);
-      var groups = {};
-      var order = [];
-      list.forEach(function (m) {
-        var gk = m.sourceModelName || '独立动作';
-        var og = groups[gk];
-        if (!og) {
-          og = document.createElement('optgroup');
-          og.label = gk;
-          groups[gk] = og;
-          order.push(og);
-        }
-        var o = document.createElement('option');
-        o.value = m.id;
-        o.textContent = m.name || '动作';
-        if (m.frames) {
-          o.title = o.textContent + ' · ' + m.frames + ' 帧' +
-            (m.duration ? ' · ' + Number(m.duration).toFixed(1) + ' 秒' : '');
-        }
-        og.appendChild(o);
-      });
-      order.forEach(function (og) { sel.appendChild(og); });
-      sel.disabled = false;
-      sel.onchange = onExtMotionChange;
+      renderMotionStrip();
       updateAnimBarVisibility();
     }).catch(function () {
       if (rid !== modelId) return;
-      sel.innerHTML = '';
-      var bad = document.createElement('option');
-      bad.value = '';
-      bad.textContent = '动作库不可用';
-      sel.appendChild(bad);
-      sel.disabled = true;
+      extMotions = null;
+      extMotionError = true;
+      renderMotionStrip();
       updateAnimBarVisibility();
     });
   }
@@ -2675,8 +2909,7 @@
     if (model) model.updateMatrixWorld(true);
     if (hairSystem) resetHairToHead();
     appliedPoseId = '';
-    var sel = $('abPose');
-    if (sel) sel.value = '__rest__';
+    poseSelection = '__rest__';
     updateAnimBar();
     syncPoseBar();
   }
@@ -2684,7 +2917,6 @@
   function syncPoseBar() {
     var cap = $('abPoseCapture');
     var def = $('abPoseDefault');
-    var sel = $('abPose');
     var hasRig = !!(rigState && rigState.hasSkin && rigState.rig);
     if (cap) {
       cap.disabled = !hasRig || poseCaptureBusy || !animAction || !animClips || animClipIndex < 0;
@@ -2699,38 +2931,35 @@
         ? '取消后，当前模型加载时显示自身原始姿态（通常是 T-Pose），并更新当前模型的缩略图'
         : '把当前 POSE 设为当前模型加载时的初始姿态（不影响其他模型），并更新当前模型的缩略图';
     }
-    if (sel && appliedPoseId && sel.value !== appliedPoseId) sel.value = appliedPoseId;
   }
 
-  function onPoseChange() {
-    var sel = $('abPose');
-    if (!sel) return;
-    var id = sel.value;
-    if (!id) return;
+  function pickPose(id) {
+    if (!id || extPosePending) return;
     if (id === '__rest__') {
       restoreRestPose();
       return;
     }
-    if (extPosePending) return;
     var info = findExtPose(id);
-    if (!info) { sel.value = appliedPoseId || ''; return; }
+    if (!info) return;
     var rid = modelId, seq = modelSeq;
     extPosePending = true;
-    sel.disabled = true;
+    extPosePendingId = id;
+    renderPoseStrip();
     function apply(data) {
       if (rid !== modelId || seq !== modelSeq) return;
       extPosePending = false;
-      if (!document.body.contains(sel)) return;
-      sel.disabled = false;
+      extPosePendingId = '';
       try {
         applyPoseSnapshot(data, info);
         appliedPoseId = id;
-        sel.value = id;
+        poseSelection = id;
         updateAnimBar();
         syncPoseBar();
+        renderPoseStrip();
         showToast('已套用 POSE「' + (info.name || '姿态') + '」');
       } catch (e) {
-        sel.value = appliedPoseId || '';
+        poseSelection = appliedPoseId || '';
+        renderPoseStrip();
         syncPoseBar();
         showToast('POSE 不可用：' + (e && e.message ? e.message : e));
       }
@@ -2745,10 +2974,8 @@
     }).catch(function (e) {
       if (rid !== modelId || seq !== modelSeq) return;
       extPosePending = false;
-      if (document.body.contains(sel)) {
-        sel.disabled = false;
-        sel.value = appliedPoseId || '';
-      }
+      extPosePendingId = '';
+      renderPoseStrip();
       showToast('载入 POSE 失败：' + (e && e.message ? e.message : e));
     });
   }
@@ -2889,7 +3116,10 @@
         info.hasThumbnail = true;
         info.thumbVersion = (res && res.thumbVersion) || 0;
       }
-      if (rid === modelId && seq === modelSeq) console.info('[MB motion thumb] ' + id + ' saved');
+      if (rid === modelId && seq === modelSeq) {
+        console.info('[MB motion thumb] ' + id + ' saved');
+        renderMotionStrip();
+      }
     }).catch(function (e) {
       delete motionThumbPending[id];
       console.warn('motion thumbnail upload failed', e);
@@ -2961,101 +3191,47 @@
   }
 
   function loadPoseOptions() {
-    var sel = $('abPose');
-    if (!sel) return;
     if (!rigState || !rigState.rig) {
-      sel.innerHTML = '';
-      var bad = document.createElement('option');
-      bad.value = '';
-      bad.textContent = rigState && rigState.hasSkin ? '需重新导入此模型' : '无骨骼';
-      sel.appendChild(bad);
-      sel.disabled = true;
+      extPoses = null;
+      renderPoseStrip();
       syncPoseBar();
       return;
     }
     var rid = modelId, seq = modelSeq;
     api('/api/poses').then(function (res) {
-      if (rid !== modelId || seq !== modelSeq || !document.body.contains(sel)) return;
+      if (rid !== modelId || seq !== modelSeq) return;
       var list = (res && res.poses) || [];
       extPoses = list;
-      var keep = appliedPoseId || (sel.value === '__rest__' ? '__rest__' : '');
-      sel.innerHTML = '';
-      var ph = document.createElement('option');
-      ph.value = '';
-      ph.textContent = list.length ? '套用 POSE…' : 'POSE 库为空（暂停动作后截取）';
-      sel.appendChild(ph);
-      var restOpt = document.createElement('option');
-      restOpt.value = '__rest__';
-      restOpt.textContent = '恢复原始姿态';
-      sel.appendChild(restOpt);
-      if (list.length) {
-        var og = document.createElement('optgroup');
-        og.label = 'POSE 库';
-        list.forEach(function (p) {
-          var o = document.createElement('option');
-          o.value = p.id;
-          o.textContent = (p.name || 'POSE') + (p.id === initialPoseId ? '（当前初始）' : '');
-          o.title = p.sourceModelName ? ('来源模型：' + p.sourceModelName) : 'POSE';
-          og.appendChild(o);
-        });
-        sel.appendChild(og);
-      }
-      sel.disabled = false;
-      sel.onchange = onPoseChange;
+      poseLoadError = false;
+      var keep = appliedPoseId || (poseSelection === '__rest__' ? '__rest__' : '');
       if (keep === '__rest__') {
-        sel.value = '__rest__';
+        poseSelection = '__rest__';
       } else if (keep && list.some(function (p) { return p.id === keep; })) {
-        sel.value = keep;
+        poseSelection = keep;
       } else {
-        sel.value = '';
-        if (appliedPoseId && !extPoses.some(function (p) { return p.id === appliedPoseId; }))
+        poseSelection = '';
+        if (appliedPoseId && !list.some(function (p) { return p.id === appliedPoseId; }))
           appliedPoseId = '';
       }
+      renderPoseStrip();
       syncPoseBar();
     }).catch(function () {
-      if (rid !== modelId || seq !== modelSeq || !document.body.contains(sel)) return;
-      sel.innerHTML = '';
-      var ph = document.createElement('option');
-      ph.value = '';
-      ph.textContent = 'POSE 库不可用';
-      sel.appendChild(ph);
-      var restOpt = document.createElement('option');
-      restOpt.value = '__rest__';
-      restOpt.textContent = '恢复原始姿态';
-      sel.appendChild(restOpt);
-      sel.value = appliedPoseId || '';
-      sel.disabled = false;
-      sel.onchange = onPoseChange;
+      if (rid !== modelId || seq !== modelSeq) return;
+      extPoses = [];
+      poseLoadError = true;
+      renderPoseStrip();
       syncPoseBar();
     });
   }
 
   function setupPoseUI() {
-    var sel = $('abPose');
-    if (!sel) return;
-    sel.onchange = null;
-    sel.innerHTML = '';
-    var opt = document.createElement('option');
-    opt.value = '';
-    if (!rigState || !rigState.hasSkin) {
-      opt.textContent = '无骨骼';
-      sel.appendChild(opt);
-      sel.disabled = true;
+    extPoses = null;
+    poseLoadError = false;
+    renderPoseStrip();
+    if (!rigState || !rigState.hasSkin || !rigState.rig) {
       syncPoseBar();
       return;
     }
-    if (!rigState.rig) {
-      opt.textContent = '需重新导入此模型';
-      sel.title = '此模型由旧版转换器导入，缺少骨骼父子信息；重新导入原旧格式 CUA 导出即可使用 POSE 库';
-      sel.appendChild(opt);
-      sel.disabled = true;
-      syncPoseBar();
-      return;
-    }
-    opt.textContent = '加载中…';
-    sel.appendChild(opt);
-    sel.disabled = true;
-    sel.title = '把 POSE 库中的姿态套用到当前人物，替代原始的 T-Pose';
     loadPoseOptions();
     syncPoseBar();
   }
@@ -3189,7 +3365,7 @@
       return;
     }
     animClipIndex = animClips.length ? 0 : -1;
-    renderAnimChips();
+    renderMotionStrip();
     setupExternalMotionUI();
     setupPoseUI();
     updateAnimBarVisibility();
@@ -3207,10 +3383,12 @@
         var data = posePayloadCache[pid];
         applyPoseSnapshot(data, { id: pid, name: data.name || 'POSE' });
         appliedPoseId = pid;
+        poseSelection = pid;
         applied = true;
       } catch (e) {
         console.warn('initial pose unavailable', e);
         appliedPoseId = '';
+        poseSelection = '';
       }
     }
     updateAnimBar();
@@ -3235,6 +3413,11 @@
   bindAnimProgressUi();
   if ($('abPoseCapture')) $('abPoseCapture').addEventListener('click', captureCurrentPose);
   if ($('abPoseDefault')) $('abPoseDefault').addEventListener('click', onPoseDefaultClick);
+  if ($('dockTabMotion')) $('dockTabMotion').addEventListener('click', function () { setDockTab('motion'); });
+  if ($('dockTabPose')) $('dockTabPose').addEventListener('click', function () { setDockTab('pose'); });
+  bindDockWheel();
+  bindDockAutoHide();
+  setDockTab('motion');
 
   function applyAmbient(v) {
     v = clamp(v, 0, 3);

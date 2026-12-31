@@ -407,7 +407,11 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
                 stateBarTop: d.getElementById('stateBar').getBoundingClientRect().top,
                 matDisplay: disp('#matPanel'),
                 hintDisplay: disp('#hint'),
-                actionChipsDisplay: disp('#abChips'),
+                dockShown: shown('#animBar'),
+                motionTabShown: shown('#dockTabMotion'),
+                poseTabShown: shown('#dockTabPose'),
+                motionStripShown: shown('#abMotionStrip'),
+                poseStripShown: shown('#abPoseStrip'),
                 captureDisplay: disp('#abPoseCapture'),
                 initialDisplay: disp('#abPoseDefault'),
                 leftRight: [lr.left, lr.right],
@@ -425,7 +429,8 @@ window.addEventListener('error', function (e) { window.__errs.push(String(e.mess
         assert not card_view["modelSelShown"] and not card_view["fpsShown"] and not card_view["metaShown"], card_view
         assert card_view["stateLabel"] == "状态", card_view
         assert card_view["matDisplay"] == "none" and card_view["hintDisplay"] == "none", card_view
-        assert card_view["actionChipsDisplay"] == "none", card_view
+        # 无骨骼的测试立方体不显示底部动作 / POSE 底栏；编辑类按钮同样隐藏。
+        assert not card_view["dockShown"], card_view
         assert card_view["captureDisplay"] == "none" and card_view["initialDisplay"] == "none", card_view
         assert card_view["cardInsideGraph"] and card_view["detailOpen"] and card_view["leftRight"][1] <= card_view["detailLeft"], card_view
         shot("m4-model-card.png")
