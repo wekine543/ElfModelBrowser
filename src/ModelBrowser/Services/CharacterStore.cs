@@ -611,11 +611,14 @@ public sealed class CharacterStore
 
             var R = _dataset.Layout.HexR > 0 ? _dataset.Layout.HexR : 104;
             var H = _dataset.Layout.HexH > 0 ? _dataset.Layout.HexH : Math.Sqrt(3) * R;
-            var refChar = _dataset.Characters.FirstOrDefault();
-            var shiftX = refChar != null ? refChar.X - 1.5 * R * refChar.Q : 170 + R;
-            var shiftY = refChar != null ? refChar.Y - H * (refChar.R + refChar.Q / 2.0) : 170 + H / 2;
             var faction = EnsureFactionLocked(info.FactionName);
             var squad = EnsureSquadLocked(info.SquadName, faction);
+            // 小队整队在布局阶段做过刚性平移，新人物沿用同小队（或同势力）已有节点的网格偏移，贴齐原有格子。
+            var refChar = _dataset.Characters.FirstOrDefault(c => c.SquadId == squad.Id && !(c.Q == 0 && c.R == 0 && c.X == 0 && c.Y == 0))
+                ?? _dataset.Characters.FirstOrDefault(c => c.FactionId == faction.Id && !(c.Q == 0 && c.R == 0 && c.X == 0 && c.Y == 0))
+                ?? _dataset.Characters.FirstOrDefault();
+            var shiftX = refChar != null ? refChar.X - 1.5 * R * refChar.Q : 170 + R;
+            var shiftY = refChar != null ? refChar.Y - H * (refChar.R + refChar.Q / 2.0) : 170 + H / 2;
             var cell = FindAdjacentCellLocked(shiftX, shiftY, faction, squad) ?? FindRemoteCellLocked(shiftX, shiftY);
             var x = Math.Round(1.5 * R * cell.q + shiftX, 1);
             var y = Math.Round(H * (cell.r + cell.q / 2.0) + shiftY, 1);

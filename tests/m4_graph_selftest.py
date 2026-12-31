@@ -102,7 +102,8 @@ def main():
         assert aaelia["cnName"] == "阿埃莉亚" and aaelia["title"] == "白茶花"
         assert any(r["target"] == "anaya" and r["label"] == "店长" for r in aaelia["relations"])
         assert graph.get("bindings") == {}
-        # 六边形蜂窝：每个人物占唯一格子，小队 / 势力格子连通，势力之间至少隔一格。
+        # 六边形蜂窝：每个人物占唯一格子，小队 / 势力格子连通，势力之间至少隔一格；
+        # 同一势力的不同小队整体略微推开一条窄缝（小队内部仍严格贴边对齐网格）。
         layout = graph["layout"]
         R, H = layout["hexR"], layout["hexH"]
         assert R >= 90 and abs(H - R * 3 ** 0.5) < 0.2, layout
@@ -111,9 +112,13 @@ def main():
             k = (c["q"], c["r"])
             assert k not in cells, ("duplicate hex cell", k, c["name"], cells[k]["name"])
             cells[k] = c
-        xs_shift = [round(c["x"] - 1.5 * R * c["q"], 1) for c in chars]
-        ys_shift = [round(c["y"] - H * (c["r"] + c["q"] / 2), 1) for c in chars]
-        assert max(xs_shift) - min(xs_shift) < 0.3 and max(ys_shift) - min(ys_shift) < 0.3, "hex grid alignment"
+        # 每个小队内部共用一个网格偏移（整支小队为刚性平移）。
+        for s_obj in squads:
+            mine = [c for c in chars if c["squadId"] == s_obj["id"]]
+            xs_shift = [round(c["x"] - 1.5 * R * c["q"], 1) for c in mine]
+            ys_shift = [round(c["y"] - H * (c["r"] + c["q"] / 2), 1) for c in mine]
+            assert max(xs_shift) - min(xs_shift) < 0.3 and max(ys_shift) - min(ys_shift) < 0.3, (
+                "squad hex grid alignment", s_obj["name"])
         NB = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)]
 
         def connected(keys):
@@ -141,7 +146,21 @@ def main():
             for dq, dr in NB:
                 nb = faction_of.get((q + dq, r + dr))
                 assert nb is None or nb == fid, ("factions touch without gap", (q, r), fid, nb)
-        print("PASS  hex honeycomb: 191 unique cells, squads/factions contiguous, a cell ring separates factions")
+        # 相邻格子：小队内部中心距等于贴边距离 √3R；同势力不同小队被推开一条窄缝；跨势力不相邻。
+        squad_gaps = []
+        for c in chars:
+            for dq, dr in NB:
+                nb = cells.get((c["q"] + dq, c["r"] + dr))
+                if nb is None:
+                    continue
+                dist = ((nb["x"] - c["x"]) ** 2 + (nb["y"] - c["y"]) ** 2) ** 0.5
+                if nb["squadId"] == c["squadId"]:
+                    assert abs(dist - H) < 0.5, ("squad cells must stay edge to edge", c["id"], nb["id"], dist)
+                elif nb["factionId"] == c["factionId"]:
+                    squad_gaps.append(dist - H)
+        assert squad_gaps and min(squad_gaps) > 5, ("squads not visually separated", min(squad_gaps) if squad_gaps else None)
+        assert max(squad_gaps) < 25, ("squad gap too large", max(squad_gaps))
+        print("PASS  hex honeycomb: 191 unique cells, squads contiguous with a narrow visual gap between squads, a cell ring separates factions")
         print("PASS  graph dataset: 191 characters / 14 factions / 38 squads / 386 edges / 772 relation labels / 191 avatars")
 
         st, body = http_json("/api/characters/NOPE/bind", "POST", {"modelId": "20260101-000000-aaaa"})

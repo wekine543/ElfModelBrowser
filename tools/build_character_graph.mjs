@@ -166,7 +166,9 @@ for (const c of rawChars) {
 }
 
 // ------------------------------------------------------------ 布局计算 --
-// 正六边形蜂窝：每个人物占一格；小队是相邻的紧凑六边形簇；势力是相邻小队组成的领地。
+// 正六边形蜂窝：每个人物占一格；小队是相邻的紧凑六边形簇；同一势力的不同小队在
+// 六边形网格上紧贴排布，之后在视觉坐标上把整支小队微微推开一条窄缝，方便区分小队；
+// 势力之间再隔一圈空格。
 // 平顶六边形（flat-top），半径 R：宽 2R，高 √3R，列间距 1.5R，行间距 √3R，奇数列垂直错半格。
 const HEX_R = 104;
 const HEX_H = Math.sqrt(3) * HEX_R;
@@ -241,7 +243,7 @@ function buildCompactShapes(maxN) {
 
 const SHAPES = buildCompactShapes(10);
 
-// 把势力里的小队簇拼成一块紧凑的六边形领地。
+// 把势力里的小队簇拼成一块紧凑的六边形领地（小队紧贴、共享六边形边）。
 function packSquadsIntoFaction(f) {
   const occupied = new Set();
   let allCells = [];
@@ -406,6 +408,49 @@ for (const f of factions) {
     c.y = Math.round((p.y + shiftY) * 10) / 10;
   });
 }
+
+// 同一势力的不同小队在视觉上留一条窄缝：小队内部格子仍严格对齐六边形网格（整支小队刚性平移），
+// 只把相邻小队沿格子连线方向推开 SQUAD_GAP 像素，让小队划分更清楚；q/r 邻接与势力轮廓保持原样。
+const SQUAD_GAP = 9;
+function spreadSquadsApart() {
+  const TOUCH = HEX_H; // 相邻格子中心距 √3R（六边形贴边时的中心距）
+  const TARGET = TOUCH + SQUAD_GAP;
+  for (const f of factions) {
+    if (f.squads.length < 2) continue;
+    const list = f.squads;
+    const offs = list.map(() => ({ dx: 0, dy: 0 }));
+    for (let iter = 0; iter < 200; iter++) {
+      let maxNeed = 0;
+      for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+          const A = list[i].characters, B = list[j].characters;
+          for (const a of A) {
+            for (const b of B) {
+              const dx = (b.x + offs[j].dx) - (a.x + offs[i].dx);
+              const dy = (b.y + offs[j].dy) - (a.y + offs[i].dy);
+              const dist = Math.hypot(dx, dy);
+              const deficit = TARGET - dist;
+              if (deficit <= 0.01) continue;
+              const ux = dx / (dist || 1), uy = dy / (dist || 1);
+              const half = deficit / 2;
+              offs[i].dx -= ux * half; offs[i].dy -= uy * half;
+              offs[j].dx += ux * half; offs[j].dy += uy * half;
+              if (deficit > maxNeed) maxNeed = deficit;
+            }
+          }
+        }
+      }
+      if (maxNeed < 0.05) break;
+    }
+    list.forEach((sq, i) => {
+      for (const c of sq.characters) {
+        c.x = Math.round((c.x + offs[i].dx) * 10) / 10;
+        c.y = Math.round((c.y + offs[i].dy) * 10) / 10;
+      }
+    });
+  }
+}
+spreadSquadsApart();
 
 // 每个势力的包围盒（六边形格子的外接矩形）。
 for (const f of factions) {
