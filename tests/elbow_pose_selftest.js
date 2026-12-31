@@ -140,6 +140,10 @@ function creaseProfile(edges, e, a, b, u, f) {
   const T = u.clone().add(f).normalize(), B = f.clone().sub(u).normalize();
   const N = T.clone().cross(B), axis = a.clone().add(b).normalize();
   const inner = b.clone().sub(a).normalize(), line = [], projected = [];
+  // In a folded arm B points from the tip into the crook. Cut across both
+  // limbs perpendicular to B to catch a spherical cap or a dip at the join.
+  const sections = [-20, 0, 20, 40, 60, 80].map(mm => ({ mm, lo: Infinity, hi: -Infinity }));
+  let tip = Infinity;
   const seen = new Set();
   function project(vertex, x) {
     if (seen.has(vertex)) return;
@@ -151,6 +155,18 @@ function creaseProfile(edges, e, a, b, u, f) {
     const x = p.out.clone().sub(e.obj.position), y = q.out.clone().sub(e.obj.position);
     project(p, x);
     project(q, y);
+    const bx = 1000 * x.dot(B), by = 1000 * y.dot(B);
+    tip = Math.min(tip, bx, by);
+    if (bx !== by) {
+      const tx = 1000 * x.dot(T), ty = 1000 * y.dot(T);
+      for (const section of sections) {
+        const fraction = (section.mm - bx) / (by - bx);
+        if (fraction < 0 || fraction > 1) continue;
+        const across = tx + fraction * (ty - tx);
+        section.lo = Math.min(section.lo, across);
+        section.hi = Math.max(section.hi, across);
+      }
+    }
     const d = x.dot(N), h = y.dot(N);
     if ((d < 0) === (h < 0)) continue;
     const t = d / (d - h);
@@ -187,7 +203,39 @@ function creaseProfile(edges, e, a, b, u, f) {
     }
     return round(peak);
   }
-  return { innerMM: center && round(center.depth), widths, upperMM: protrusion(-1), foreMM: protrusion(1) };
+  const cap = sections.map(section => round(section.hi - section.lo));
+  return { innerMM: center && round(center.depth), widths, upperMM: protrusion(-1), foreMM: protrusion(1),
+    cap, tipToCrook: center && round(center.depth - tip) };
+}
+// A line from the crook to the shaft can miss a short wave below it. Cut
+// the posed forearm every 5 mm; compare the inner envelope at each station
+// with the chord between its neighbours 15 mm away, in three viewing planes.
+function forearmRipple(edges, e, axis, u, f) {
+  const normal = u.clone().cross(f).normalize();
+  const inner = normal.cross(f).normalize();
+  const views = [0, -20, 20].map(angle => ({
+    dir: inner.clone().applyAxisAngle(f, angle * Math.PI / 180),
+    heights: Array(13).fill(-Infinity) // 50..110 mm from the elbow
+  }));
+  for (const [p, q] of edges) {
+    if (p.rest.clone().sub(e.p).dot(axis) < 0 || q.rest.clone().sub(e.p).dot(axis) < 0) continue;
+    const x = p.out.clone().sub(e.obj.position), y = q.out.clone().sub(e.obj.position);
+    const a = 1000 * x.dot(f), b = 1000 * y.dot(f);
+    if (a === b) continue;
+    const start = Math.max(0, Math.ceil((Math.min(a, b) - 50) / 5));
+    const end = Math.min(12, Math.floor((Math.max(a, b) - 50) / 5));
+    for (let i = start; i <= end; i++) {
+      const point = x.clone().lerp(y, (50 + 5 * i - a) / (b - a));
+      for (const { dir, heights } of views) heights[i] = Math.max(heights[i], 1000 * point.dot(dir));
+    }
+  }
+  return views.map(({ heights }) => {
+    let peak = 0;
+    for (let i = 3; i < heights.length - 3; i++) {
+      peak = Math.max(peak, Math.abs(heights[i] - (heights[i - 3] + heights[i + 3]) / 2));
+    }
+    return round(peak);
+  });
 }
 function measure(scene, surfaces, key, detail) {
   const { rig, ctx } = scene;
@@ -250,19 +298,42 @@ function measure(scene, surfaces, key, detail) {
   const drift = Math.hypot(up.x - down.x, up.y - down.y);
   const center = Math.hypot(joint.x, joint.y, joint.z);
   const profile = creaseProfile(edges, e, a, b, u, f);
+  const ripples = forearmRipple(edges, e, a.clone().add(b).normalize(), u, f);
   const report = { side: key, poseDeg: round(u.angleTo(f)*180/Math.PI),
     twistDeg: round((ctx.twistState?.sides[key]?.twist || 0)*180/Math.PI), elbowGap: round(gap), wristGap: round(wristGap),
     driftMM: round(drift), centerMM: round(center), innerMM: profile.innerMM,
     gap30: profile.widths[4], minGap: profile.widths.length ? Math.min(...profile.widths) : null,
     upperMM: profile.upperMM, foreMM: profile.foreMM,
+    rippleMM: ripples[0], worstViewMM: Math.max(...ripples),
+    capMM: profile.cap[1], tipToCrook: profile.tipToCrook,
+    taperMM: round(Math.min(...profile.cap.slice(1).map((width, i) => width - profile.cap[i]))),
     edges: strain.length, compressed: strain.filter(r => r < 0.6).length, stretched: strain.filter(r => r > 1.6).length,
     min: round(Math.min(...strain)), max: round(Math.max(...strain)) };
   if (detail) {
     console.log(key, 'shoulder / elbow / wrist (mm)', mm(S), mm(E), mm(W));
     console.log('inner spans at +/-10..80 mm (step 5 mm):', profile.widths);
+    console.log('outer spans at -20..80 mm (step 20 mm):', profile.cap);
+    console.log('forearm ripple at 0 / -20 / +20 degrees (mm):', ripples);
     console.table(table);
   }
   return report;
+}
+// On the reference model a deep fold should taper into the elbow, not
+// plateau at the tip and neck down again as the shafts separate. Check both
+// dimensions: narrowing the crease alone cannot correct a round outer cap.
+function checkFold(r, label) {
+  if (r.poseDeg >= 75 && r.poseDeg <= 120) {
+    assert.ok(r.worstViewMM < 1.2, `${label}: local forearm ripple ${r.worstViewMM} mm`);
+  }
+  if (r.poseDeg < 110) return;
+  const deep = Math.min(1, Math.max(0, (r.poseDeg - 115) / 45));
+  const inner = 50 - 10 * deep;
+  assert.ok(Math.abs(r.innerMM - inner) < 5, `${label}: hollow or inflated crook`);
+  assert.ok(r.minGap > 0 && r.gap30 < 16, `${label}: crossing or excessive opening`);
+  if (r.poseDeg >= 145) {
+    assert.ok(r.tipToCrook > 74 && r.tipToCrook < 87, `${label}: excessive tip-to-crease depth`);
+    assert.ok(r.capMM > 65 && r.capMM < 94 && r.taperMM > 2, `${label}: flattened or bulbous elbow`);
+  }
 }
 const flags = process.argv.slice(2);
 const [model, ...files] = flags.filter(arg => !arg.startsWith('--'));
@@ -307,10 +378,7 @@ if (flags.includes('--check')) {
         assert.ok(Number.isFinite(mm) && mm < 2.5, `${label}: inner silhouette protrudes ${mm} mm`);
       }
     }
-    if (r.poseDeg >= 110) {
-      assert.ok(r.innerMM > 45 && r.innerMM < 55, `${label}: hollow or inflated crook`);
-      assert.ok(r.minGap > 0 && r.gap30 < 16, `${label}: crossing or excessive opening`);
-    }
+    checkFold(r, label);
   }
 }
 if (flags.includes('--sweep')) {
@@ -330,6 +398,7 @@ if (flags.includes('--sweep')) {
       const r = measure(scene, skinPoints(scene), key);
       sweep.push(r);
       assert.ok(r.minGap > 0 && r.max < 2 && r.min > 0.15, `${key} ${angle}: ${JSON.stringify(r)}`);
+      if (flags.includes('--check')) checkFold(r, `${key} ${angle}: ${JSON.stringify(r)}`);
     }
     console.log(key, '55..160 degrees:', sweep.length, 'samples, minimum inner span (mm):', Math.min(...sweep.map(r => r.minGap)));
     e.quaternion.copy(q); w.position.copy(f).add(e.position); w.quaternion.copy(h);

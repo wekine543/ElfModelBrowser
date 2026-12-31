@@ -181,11 +181,15 @@
   // the elbow pivot, so DQS reduces to blending rotations about that pivot.
   // Compute corrections in the bent plane, then undo this rotation because
   // Three.js applies morphs BEFORE skinning. No per-frame vertex processing.
-  function creaseDelta(s, inside, share, bend, deep, out) {
+  function bendDelta(s, inside, radial, share, bend, deep, out) {
     var half = bend * Math.PI / 360;
     var phi = 2 * Math.atan2(share * Math.sin(half), 1 - share + share * Math.cos(half)) - half;
     var cs = Math.cos(phi), sn = Math.sin(phi);
-    var lift = BASE_AMP.inner * gauss(s, 0, 0.036);
+    var inner = smooth01(inside / radial);
+    var fade = 1 - smooth01((Math.abs(s) - 0.09) / 0.065);
+    // At full flexion the compressed tissue lies along the two shafts rather
+    // than continuing to fill the crook as it does near a right angle.
+    var lift = (deep ? 0.004 : BASE_AMP.inner) * gauss(s, 0, 0.036);
     // Draw the two lips of the crease together without crushing its base.
     var slide = -0.35 * s * gauss(s, 0, 0.028) * (0.25 + 0.75 * smooth01(Math.abs(s) / 0.029));
     if (deep) {
@@ -197,8 +201,28 @@
       var d = clearance - across;
       slide += side * 0.5 * (d + Math.sqrt(d * d + 0.000004)) * smooth01(Math.abs(s) / 0.012);
     }
-    out.x = slide * cs + lift * sn;
-    out.y = lift * cs - slide * sn;
+    slide *= inner;
+    lift *= inner;
+    if (deep) {
+      // DQS keeps each vertex's full distance from the common pivot. When
+      // the limbs fold back together this fans both outer flanks into a ball.
+      // Taper the span across the bend, leaving the tip and lateral width
+      // intact. Use posed depth so the correction dies away along both limbs.
+      var span = s * cs - inside * sn;
+      var depth = s * sn + inside * cs;
+      var flank = smooth01((0.30 - inside / radial) / 1.05);
+      slide -= 0.30 * span * gauss(depth, 0, 0.036) * flank;
+    }
+    out.x = fade * (slide * cs + lift * sn);
+    out.y = fade * (lift * cs - slide * sn);
+    if (!deep && s > 0 && inner > 0) {
+      // Where the hinge gives way to forearm twist, the inside contour
+      // forms a small ridge followed by a hollow. Ease the lip and support
+      // the hollow along the bind-space radial direction, not along the arm.
+      // Only the bend target gets this relief: contact takes over at full flexion.
+      var relief = 0.003 * gauss(s, 0.058, 0.014) - 0.0011 * gauss(s, 0.026, 0.011);
+      out.y += relief * inner * smooth01(s / 0.025) * fade;
+    }
   }
 
   function elbowDelta(side, info, outer, restAngle, geo, sk) {
@@ -240,8 +264,6 @@
       if (armMask <= 0) continue;
       // outer olecranon prominence
       var gOut = gauss(s, -0.004 * k, 0.016 * k) * gauss(oc, 0.030 * k, 0.018 * k);
-      // Taper around the circumference, keeping the lateral elbow landmarks.
-      var gIn = smooth01(-oc / rad) * (1 - smooth01((Math.abs(s) / k - 0.09) / 0.065));
       // slight upper-arm muscle bulge
       var gMu = gauss(s, -0.062 * k, 0.030 * k) * smooth01(rad / (0.012 * k));
       var aOut = BASE_AMP.outer * k * gOut;
@@ -249,8 +271,8 @@
       var invR = 1 / rad;
       var share = wFo / Math.max(1e-6, wSh + wFo);
       for (var pass = 0; pass < 2; pass++) {
-        if (gIn > 0) creaseDelta(s / k, -oc / k, share, (pass ? CONTACT_POSE : BEND_POSE) - restAngle, pass, correction);
-        var axial = correction.x * k * gIn, aIn = correction.y * k * gIn;
+        bendDelta(s / k, -oc / k, rad / k, share, (pass ? CONTACT_POSE : BEND_POSE) - restAngle, pass, correction);
+        var axial = correction.x * k, aIn = correction.y * k;
         var dx = armMask * (ox * aOut + inx * aIn + f.x * axial + rx * invR * aMu);
         var dy = armMask * (oy * aOut + iny * aIn + f.y * axial + ry * invR * aMu);
         var dz = armMask * (oz * aOut + inz * aIn + f.z * axial + rz * invR * aMu);
