@@ -2502,6 +2502,352 @@
     return modal;
   }
 
+  // ------------------------------------------------------ batch binding --
+
+  // 模型名包含角色英文名（不区分大小写）即视为候选；角色名两侧不是字母或数字时记为「整词匹配」，更可信。
+  function matchModelCharName(modelName, charName) {
+    var mn = String(modelName || '').toLowerCase();
+    var cn = String(charName || '').trim().toLowerCase();
+    if (!mn || !cn) return null;
+    var idx = mn.indexOf(cn);
+    if (idx < 0) return null;
+    var before = idx > 0 ? mn.charAt(idx - 1) : '';
+    var after = mn.charAt(idx + cn.length);
+    return {
+      strong: !/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after),
+      index: idx,
+      length: cn.length
+    };
+  }
+
+  // 每个有候选的人物一组：组内列出全部匹配模型（可切换），默认选择排序最靠前的模型。
+  function buildBatchBindGroups() {
+    var models = (cfg.getModels && cfg.getModels()) || [];
+    var groups = [];
+    st.chars.forEach(function (c) {
+      var en = String(c.name || '').trim();
+      if (!en) return;
+      var cur = st.bindings[c.id] || null;
+      var options = [];
+      models.forEach(function (m) {
+        if (!m || !m.id) return;
+        if (cur && cur.modelId === m.id) return; // 已经绑定这个模型
+        var info = matchModelCharName(m.name, en);
+        if (!info) return;
+        var usedBy = [];
+        Object.keys(st.bindings).forEach(function (cid) {
+          if (cid === c.id) return;
+          var b = st.bindings[cid];
+          if (!b || b.modelId !== m.id) return;
+          var other = st.byId[cid];
+          if (other) usedBy.push(other.cnName || other.name || cid);
+        });
+        options.push({
+          model: m,
+          strong: info.strong,
+          index: info.index,
+          length: info.length,
+          usedBy: usedBy,
+          importedAt: new Date(m.importedAt || 0).getTime() || 0
+        });
+      });
+      if (!options.length) return;
+      options.sort(function (a, b) {
+        return (b.strong ? 1 : 0) - (a.strong ? 1 : 0) ||
+          (a.usedBy.length ? 1 : 0) - (b.usedBy.length ? 1 : 0) ||
+          (b.model.hasThumbnail ? 1 : 0) - (a.model.hasThumbnail ? 1 : 0) ||
+          (b.importedAt - a.importedAt) ||
+          String(a.model.name || '').localeCompare(String(b.model.name || ''));
+      });
+      var best = options[0];
+      // 已绑定其他模型、模型已被别的角色占用、或只是部分包含的候选默认不勾选，避免误覆盖。
+      var checked = !cur && best.strong && !best.usedBy.length;
+      groups.push({
+        c: c,
+        cur: cur,
+        options: options,
+        chosen: 0,
+        checked: checked,
+        order: rarityBoardSortKey(c)
+      });
+    });
+    groups.sort(function (a, b) {
+      return (a.checked ? 0 : 1) - (b.checked ? 0 : 1) || (a.order - b.order) ||
+        String(a.c.name || '').localeCompare(String(b.c.name || ''));
+    });
+    return groups;
+  }
+
+  function batchBindCheckedCount(groups) {
+    var n = 0;
+    (groups || []).forEach(function (g) { if (g.checked) n++; });
+    return n;
+  }
+
+  function highlightModelMatch(name, length, index) {
+    var raw = String(name || '');
+    if (!(length > 0) || !(index >= 0) || index + length > raw.length) return esc(raw);
+    return esc(raw.slice(0, index)) + '<mark class="bb-hl">' + esc(raw.slice(index, index + length)) + '</mark>' +
+      esc(raw.slice(index + length));
+  }
+
+  function batchBindOptionHtml(g, opt, idx) {
+    var m = opt.model;
+    var sel = idx === g.chosen;
+    var srcClass = m.sourceType === 'p2c' ? 'p2c' : 'glb';
+    var meta = '<span class="src-badge ' + srcClass + '">' + (m.sourceType === 'p2c' ? 'VaM' : 'GLB') + '</span>' +
+      (opt.strong
+        ? '<span class="bb-tag ok">整词匹配</span>'
+        : '<span class="bb-tag weak" title="角色英文名出现在模型名中间，可能与预期不符">部分包含</span>');
+    if (opt.usedBy.length) meta += '<span class="bb-tag warn">已绑定给 ' + esc(opt.usedBy.join('、')) + '</span>';
+    var initial = String(m.name || '?').trim().charAt(0).toUpperCase() || '?';
+    var thumb = '<span class="bb-mthumb"><span class="bb-mthumb-initial">' + esc(initial) + '</span>' +
+      (m.hasThumbnail ? '<img src="' + esc(thumbUrl(m.id, m.thumbVersion)) + '" alt="" loading="lazy">' : '') + '</span>';
+    return '<button type="button" class="bb-opt' + (sel ? ' sel' : '') + '" data-cid="' + esc(g.c.id) +
+      '" data-opt="' + idx + '" role="radio" aria-checked="' + (sel ? 'true' : 'false') + '" title="点击选择此模型">' +
+      thumb +
+      '<span class="bb-opt-info">' +
+      '<span class="bb-mname">' + highlightModelMatch(m.name || m.id, opt.length, opt.index) + '</span>' +
+      '<span class="bb-meta">' + meta + '</span>' +
+      '</span>' +
+      '<span class="bb-radio" aria-hidden="true"></span>' +
+      '</button>';
+  }
+
+  function batchBindRowHtml(g) {
+    var c = g.c;
+    var cn = c.cnName || c.name || '';
+    var avatar = '<span class="bb-av"><span class="bb-av-initial">' + esc(initialOf(c)) + '</span>' +
+      (c.avatar ? '<img src="' + esc(avatarUrl(c)) + '" alt="" loading="lazy">' : '') + '</span>';
+    var curHtml = g.cur
+      ? '<div class="bb-cur" title="勾选并确认后会更换当前绑定">当前绑定：' + esc(g.cur.modelName || g.cur.modelId) + '</div>'
+      : '';
+    return '<div class="bb-item' + (g.checked ? ' on' : '') + '" data-cid="' + esc(c.id) + '">' +
+      '<label class="bb-pick" title="勾选后确认绑定">' +
+      '<input type="checkbox" class="bb-check" data-cid="' + esc(c.id) + '"' + (g.checked ? ' checked' : '') +
+      ' aria-label="绑定「' + esc(cn) + '」">' +
+      avatar +
+      '</label>' +
+      '<div class="bb-who">' +
+      '<div class="bb-cn" title="' + esc(cn) + '">' + esc(cn) + '</div>' +
+      '<div class="bb-en" title="' + esc(c.name || '') + '">' + esc(c.name || '') + '</div>' +
+      curHtml +
+      '</div>' +
+      '<div class="bb-arrow" aria-hidden="true">→</div>' +
+      '<div class="bb-opts" role="radiogroup" aria-label="为「' + esc(cn) + '」选择模型">' +
+      g.options.map(function (opt, idx) { return batchBindOptionHtml(g, opt, idx); }).join('') +
+      '</div>' +
+      '</div>';
+  }
+
+  function renderBatchBindBoard(state) {
+    var board = state.board;
+    if (!board || !document.body.contains(board)) return;
+    var host = board.closest ? board.closest('.modal-body') : null;
+    var scrollTop = host ? host.scrollTop : 0;
+    var groups = state.groups || [];
+    if (!groups.length) {
+      board.innerHTML = '<div class="bb-empty"><b>没有找到匹配的模型</b>' +
+        '<span>当前模型名都没有包含任何人物英文名（不区分大小写）；已经绑定对应模型的组合不会再列出。</span></div>';
+      if (host) host.scrollTop = 0;
+      return;
+    }
+    var picked = batchBindCheckedCount(groups);
+    board.innerHTML = '<div class="bb-head">' +
+      '<div class="bb-summary">找到 <b>' + groups.length + '</b> 位人物可绑定模型，<b id="bbPickCount">' + picked +
+      '</b> 位已勾选<span>模型名包含角色英文名即列为候选（不区分大小写），请核对头像与缩略图后确认</span></div>' +
+      '<label class="bb-all"><input type="checkbox" id="bbCheckAll"><span>全选</span></label>' +
+      '</div>' +
+      '<div class="bb-list" id="bbList">' + groups.map(batchBindRowHtml).join('') + '</div>';
+    var all = board.querySelector('#bbCheckAll');
+    if (all) {
+      all.checked = picked === groups.length;
+      all.indeterminate = picked > 0 && picked < groups.length;
+    }
+    if (host) host.scrollTop = scrollTop;
+  }
+
+  function updateBatchBindFooter(state, picked) {
+    var btn = $('bbConfirm');
+    if (!btn) return;
+    if (picked == null) picked = batchBindCheckedCount(state.groups || []);
+    btn.disabled = picked === 0;
+    btn.textContent = picked > 0 ? '确认绑定（' + picked + ' 位）' : '确认绑定';
+  }
+
+  function updateBatchBindSelection(state) {
+    var board = state.board;
+    if (!board) return;
+    var picked = 0, total = 0;
+    Array.prototype.forEach.call(board.querySelectorAll('.bb-item'), function (row) {
+      var g = state.byCid[row.getAttribute('data-cid')];
+      if (!g) return;
+      total++;
+      if (g.checked) picked++;
+      row.classList.toggle('on', !!g.checked);
+      var cb = row.querySelector('.bb-check');
+      if (cb) cb.checked = !!g.checked;
+      Array.prototype.forEach.call(row.querySelectorAll('.bb-opt'), function (btn) {
+        var on = (parseInt(btn.getAttribute('data-opt'), 10) || 0) === g.chosen;
+        btn.classList.toggle('sel', on);
+        btn.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+    });
+    var cnt = $('bbPickCount');
+    if (cnt) cnt.textContent = String(picked);
+    var all = $('bbCheckAll');
+    if (all) {
+      all.checked = total > 0 && picked === total;
+      all.indeterminate = picked > 0 && picked < total;
+    }
+    updateBatchBindFooter(state, picked);
+  }
+
+  function bindBatchBindBoard(state) {
+    var board = state.board;
+    if (!board) return;
+    board.addEventListener('change', function (ev) {
+      var t = ev.target;
+      if (!t) return;
+      if (t.id === 'bbCheckAll') {
+        var on = !!t.checked;
+        (state.groups || []).forEach(function (g) { g.checked = on; });
+        updateBatchBindSelection(state);
+        return;
+      }
+      if (t.classList && t.classList.contains('bb-check')) {
+        var g = state.byCid[t.getAttribute('data-cid')];
+        if (!g) return;
+        g.checked = !!t.checked;
+        updateBatchBindSelection(state);
+      }
+    });
+    board.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('.bb-opt') : null;
+      if (!btn) return;
+      var g = state.byCid[btn.getAttribute('data-cid')];
+      if (!g) return;
+      var idx = parseInt(btn.getAttribute('data-opt'), 10) || 0;
+      g.chosen = Math.max(0, Math.min(g.options.length - 1, idx));
+      g.checked = true;
+      updateBatchBindSelection(state);
+    });
+    board.addEventListener('error', function (ev) {
+      var img = ev.target;
+      if (img && img.tagName === 'IMG') img.style.display = 'none';
+    }, true);
+  }
+
+  function applyBatchBind(state, handle) {
+    if (handle.busy) return;
+    var picks = [];
+    (state.groups || []).forEach(function (g) {
+      if (!g.checked) return;
+      var opt = g.options[g.chosen];
+      if (opt) picks.push({ c: g.c, m: opt.model });
+    });
+    if (!picks.length) {
+      if (cfg.setModalError) cfg.setModalError('请先勾选要绑定的人物');
+      return;
+    }
+    handle.setBusy(true);
+    if (cfg.setModalError) cfg.setModalError('');
+    var btn = $('bbConfirm');
+    var done = 0;
+    var failed = [];
+    var chain = Promise.resolve();
+    picks.forEach(function (p, i) {
+      chain = chain.then(function () {
+        if (btn) btn.textContent = '正在绑定 ' + (i + 1) + ' / ' + picks.length + '…';
+        return cfg.api('/api/characters/' + encodeURIComponent(p.c.id) + '/bind', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ modelId: p.m.id })
+        }).then(function (res) {
+          st.bindings[p.c.id] = (res && res.binding) || {
+            modelId: p.m.id,
+            modelName: p.m.name || '',
+            boundAt: new Date().toISOString(),
+            hasThumbnail: !!p.m.hasThumbnail,
+            thumbVersion: p.m.thumbVersion || 0
+          };
+          if (st.modelViewer && st.modelViewer.charId === p.c.id) closeModelViewer();
+          done++;
+        }).catch(function (e) {
+          failed.push('「' + (p.c.cnName || p.c.name) + '」' + (e && e.message ? e.message : String(e)));
+        });
+      });
+    });
+    chain.then(function () {
+      handle.setBusy(false);
+      if (done) {
+        updateNodeBindingsAll();
+        updateHud();
+        st.detailSig = '';
+        if (st.active && st.selected) renderDetail();
+      }
+      if (state.closed) return;
+      var successText = '已为 ' + done + ' 位人物绑定模型';
+      if (!failed.length) {
+        handle.close();
+        cfg.toast(successText);
+        return;
+      }
+      // 部分失败：按最新绑定重建候选（已成功的组合不再出现），保留失败原因。
+      state.groups = buildBatchBindGroups();
+      state.byCid = {};
+      state.groups.forEach(function (g) { state.byCid[g.c.id] = g; });
+      if (!state.groups.length) {
+        handle.close();
+        cfg.toast(successText + '，' + failed.length + ' 位绑定失败');
+        return;
+      }
+      renderBatchBindBoard(state);
+      updateBatchBindFooter(state);
+      if (cfg.setModalError) cfg.setModalError(successText + '，' + failed.length + ' 位绑定失败：' + failed.join('；'));
+      if (done) cfg.toast(successText);
+    });
+  }
+
+  function openBatchBind() {
+    var models = (cfg.getModels && cfg.getModels()) || [];
+    if (!models.length) {
+      cfg.toast('模型库还是空的：可以先导入模型，或把模型文件直接拖到人物节点');
+      return;
+    }
+    if (!st.chars.length) {
+      cfg.toast('人物关系数据还在加载，请稍后再试');
+      return;
+    }
+    var groups = buildBatchBindGroups();
+    var state = { board: null, groups: groups, byCid: {}, closed: false };
+    groups.forEach(function (g) { state.byCid[g.c.id] = g; });
+    var picked = batchBindCheckedCount(groups);
+    var buttons = groups.length
+      ? [
+          { label: '取消', kind: 'ghost', onClick: function (h) { h.close(); } },
+          {
+            label: picked > 0 ? '确认绑定（' + picked + ' 位）' : '确认绑定', kind: 'primary', id: 'bbConfirm',
+            onClick: function (h) { applyBatchBind(state, h); }
+          }
+        ]
+      : [{ label: '关闭', kind: 'primary', onClick: function (h) { h.close(); } }];
+    var modal = cfg.openModal({
+      title: '批量绑定模型',
+      modalClass: 'bb-modal',
+      buildBody: function (body) {
+        body.innerHTML = '<div class="bb-board" id="batchBindBoard"></div>';
+        state.board = body.querySelector('#batchBindBoard');
+        bindBatchBindBoard(state);
+        renderBatchBindBoard(state);
+      },
+      buttons: buttons,
+      onClose: function () { state.closed = true; }
+    });
+    updateBatchBindFooter(state);
+    return modal;
+  }
+
   // ----------------------------------------------------------- search ----
 
   function computeMatches(q) {
@@ -2692,6 +3038,8 @@
     if (cardsImportBtn) cardsImportBtn.addEventListener('click', openCardsImport);
     var rarityBoardBtn = $('rarityBoardBtn');
     if (rarityBoardBtn) rarityBoardBtn.addEventListener('click', openRarityBoard);
+    var batchBindBtn = $('batchBindBtn');
+    if (batchBindBtn) batchBindBtn.addEventListener('click', openBatchBind);
     var searchEl = $('search');
     if (searchEl) {
       searchEl.addEventListener('input', function () {
