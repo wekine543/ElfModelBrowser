@@ -186,17 +186,23 @@ body.poses-mode select#sort { display: none; }
 .motion-cards { grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); }
 .card.motion-card { cursor: default; }
 .motion-cover {
-  position: relative; aspect-ratio: 16 / 7; overflow: hidden;
+  position: relative; aspect-ratio: 4 / 5; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
   background:
     radial-gradient(90% 120% at 15% 20%, rgba(110, 160, 255, .24) 0%, transparent 60%),
     linear-gradient(135deg, #233150 0%, #171f31 72%);
   color: #b7cdf5;
 }
+.motion-cover img {
+  width: 100%; height: 100%; object-fit: cover; display: block;
+  transition: transform .35s ease;
+}
+.card.motion-card:hover .motion-cover img { transform: scale(1.035); }
 .motion-cover::after {
   content: ""; position: absolute; inset: 0; pointer-events: none;
   background: repeating-linear-gradient(90deg, rgba(150, 185, 255, .07) 0 2px, transparent 2px 13px);
 }
+.motion-cover.has-thumb::after { display: none; }
 .motion-cover svg { opacity: .9; filter: drop-shadow(0 6px 14px rgba(20, 40, 90, .5)); }
 .motion-dur {
   position: absolute; right: 8px; bottom: 7px; z-index: 2;

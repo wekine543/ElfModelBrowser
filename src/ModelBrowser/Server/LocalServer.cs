@@ -1252,6 +1252,63 @@ public sealed class LocalServer : IAsyncDisposable
                     }
                     return;
                 }
+                if (seg.Length == 4 && seg[3] == "thumb" && method == "GET")
+                {
+                    if (_motions.Get(motionId) == null)
+                    {
+                        await WriteJsonAsync(res, 404, new { error = "动作不存在" });
+                        return;
+                    }
+                    var motionThumb = _motions.ThumbPath(motionId);
+                    if (!File.Exists(motionThumb))
+                    {
+                        await WriteJsonAsync(res, 404, new { error = "尚未生成缩略图" });
+                        return;
+                    }
+                    await ServeFileAsync(res, motionThumb, "image/png", "no-store");
+                    return;
+                }
+                if (seg.Length == 4 && seg[3] == "thumbnail" && method == "POST")
+                {
+                    if (_motions.Get(motionId) == null)
+                    {
+                        await WriteJsonAsync(res, 404, new { error = "动作不存在" });
+                        return;
+                    }
+                    if (req.ContentLength64 <= 0)
+                    {
+                        await WriteJsonAsync(res, 400, new { error = "缺少缩略图数据" });
+                        return;
+                    }
+                    if (req.ContentLength64 > 8 * 1024 * 1024)
+                    {
+                        await WriteJsonAsync(res, 400, new { error = "缩略图文件过大" });
+                        return;
+                    }
+                    var bytes = await ReadBodyBytesAsync(req, 8 * 1024 * 1024);
+                    if (!TryReadPngSize(bytes, out var width, out var height) || width != 720 || height != 900)
+                    {
+                        await WriteJsonAsync(res, 400, new { error = "缩略图需为 720×900 的 PNG" });
+                        return;
+                    }
+                    var saved = _motions.SaveThumbnail(motionId, bytes, width, height);
+                    if (saved == null)
+                    {
+                        await WriteJsonAsync(res, 404, new { error = "动作不存在" });
+                        return;
+                    }
+                    ServerLog("motion thumbnail upload " + motionId + " " + width + "x" + height + " " + bytes.Length + "B");
+                    await WriteJsonAsync(res, 200, new
+                    {
+                        ok = true,
+                        uploaded = true,
+                        width,
+                        height,
+                        thumbVersion = saved.ThumbVersion,
+                        motion = saved,
+                    });
+                    return;
+                }
                 if (seg.Length == 4 && seg[3] == "rename" && method == "POST")
                 {
                     if (_motions.Get(motionId) == null)

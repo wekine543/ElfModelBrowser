@@ -1296,7 +1296,23 @@
 
     var cover = document.createElement('div');
     cover.className = 'motion-cover';
-    cover.innerHTML = '<svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>';
+    var coverSvg = '<svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>';
+    if (m.hasThumbnail) {
+      cover.classList.add('has-thumb');
+      var mImg = document.createElement('img');
+      mImg.loading = 'lazy';
+      mImg.alt = m.name || '';
+      mImg.src = '/api/motions/' + encodeURIComponent(m.id) + '/thumb?t=' + encodeURIComponent(token) +
+                 '&v=' + encodeURIComponent(String(m.thumbVersion || 0));
+      mImg.addEventListener('error', function () {
+        cover.classList.remove('has-thumb');
+        if (mImg.parentNode === cover) cover.removeChild(mImg);
+        cover.insertAdjacentHTML('afterbegin', coverSvg);
+      });
+      cover.appendChild(mImg);
+    } else {
+      cover.innerHTML = coverSvg;
+    }
     var dur = document.createElement('span');
     dur.className = 'motion-dur';
     dur.textContent = fmtMotionTime(m.duration);
@@ -1819,6 +1835,7 @@
     saveUi(false);
     if (tab !== 'characters') window.scrollTo(0, 0);
     render();
+    if (tab === 'motions') loadMotions(false);
     if (tab === 'poses') loadPoses(false);
   });
 

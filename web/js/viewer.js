@@ -455,6 +455,8 @@
   var poseCaptureBusy = false;
   var pendingInitialPoseId = '';
   var poseInitialBusy = false;
+  var motionThumbPending = {};
+  var motionThumbDone = {};
 
   var MOTION_CENTER = { hip: 1, pelvis: 1, abdomen: 1, abdomen2: 1, chest: 1, neck: 1, head: 1 };
   var MOTION_LIMB = {
@@ -2002,6 +2004,8 @@
     poseCaptureBusy = false;
     poseInitialBusy = false;
     poseCaptureSeq++;
+    motionThumbPending = {};
+    motionThumbDone = {};
     appliedPoseId = '';
     pendingInitialPoseId = '';
     clearHairSystem();
@@ -2225,6 +2229,8 @@
     updateAnimBar();
     syncPoseBar();
     applyBgmForClip(true);
+    var mid = (animMotionIds && animMotionIds[i]) || null;
+    if (mid) scheduleMotionThumbnail(mid);
   }
 
   function toggleAnimPlay() {
@@ -2850,6 +2856,60 @@
       return api('/api/models/' + encodeURIComponent(rid) + '/thumbnail', { method: 'POST' })
         .then(function () { return { direct: false }; });
     });
+  }
+
+  // Motion library cover: the first time a library motion starts playing in
+  // the live viewer without a thumbnail, grab a 720x900 frame a moment into
+  // the motion and upload it to the motion folder.
+  function motionThumbDelayMs(clip) {
+    var dur = clip && clip.duration > 0 ? clip.duration : 1;
+    return Math.max(350, Math.min(900, Math.round(dur * 300)));
+  }
+
+  function captureMotionThumbnail(id, info) {
+    if (isThumb || !id || motionThumbPending[id]) return;
+    var rid = modelId, seq = modelSeq;
+    motionThumbPending[id] = true;
+    var blob = null;
+    try {
+      var png = renderThumbnailPngFromViewer();
+      if (png) blob = dataUrlToBlob(png);
+    } catch (e) {
+      console.warn('motion thumbnail render failed', e);
+    }
+    if (!blob) { delete motionThumbPending[id]; return; }
+    api('/api/motions/' + encodeURIComponent(id) + '/thumbnail', {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png' },
+      body: blob
+    }).then(function (res) {
+      delete motionThumbPending[id];
+      motionThumbDone[id] = true;
+      if (info) {
+        info.hasThumbnail = true;
+        info.thumbVersion = (res && res.thumbVersion) || 0;
+      }
+      if (rid === modelId && seq === modelSeq) console.info('[MB motion thumb] ' + id + ' saved');
+    }).catch(function (e) {
+      delete motionThumbPending[id];
+      console.warn('motion thumbnail upload failed', e);
+    });
+  }
+
+  function scheduleMotionThumbnail(id) {
+    if (isThumb || !id || motionThumbPending[id] || motionThumbDone[id]) return;
+    var info = findExtMotion(id);
+    if (info && info.hasThumbnail) { motionThumbDone[id] = true; return; }
+    var idx = animClipIndex;
+    var clip = animClips && idx >= 0 ? animClips[idx] : null;
+    var rid = modelId, seq = modelSeq;
+    motionThumbPending[id] = true;
+    setTimeout(function () {
+      delete motionThumbPending[id];
+      if (isThumb || rid !== modelId || seq !== modelSeq) return;
+      if (!animAction || animClipIndex !== idx || !animMotionIds || animMotionIds[idx] !== id) return;
+      captureMotionThumbnail(id, info);
+    }, motionThumbDelayMs(clip));
   }
 
   function onPoseDefaultClick() {
