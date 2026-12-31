@@ -108,7 +108,7 @@ select#sort option { background: #1a2130; color: #e8eef7; }
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(188px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
   gap: 18px 16px;
 }
 .card {
