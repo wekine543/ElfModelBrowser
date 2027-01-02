@@ -4506,6 +4506,28 @@
         showToast('已重置本模型全部材质的反光 / 透明度调整');
       });
     }
+    if ($('mpSavePreset')) {
+      $('mpSavePreset').addEventListener('click', function () {
+        var ov = (matOvr.overrides && typeof matOvr.overrides === 'object') ? matOvr.overrides : {};
+        var count = Object.keys(ov).length;
+        if (!count) { showToast('当前模型没有调整过的材质参数可存为预设'); return; }
+        var btn = $('mpSavePreset');
+        if (btn.disabled) return;
+        btn.disabled = true;
+        api('/api/material-presets', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version: 1, overrides: ov })
+        }).then(function (res) {
+          res = res || {};
+          var over = res.overwritten || 0;
+          showToast('已存为全局预设：' + (res.saved || count) + ' 项材质' +
+            (over ? '，覆盖 ' + over + ' 项' : '') + '，共 ' + (res.total || 0) + ' 项');
+        }).catch(function (e) {
+          showToast('保存全局预设失败：' + (e && e.message ? e.message : e));
+        }).then(function () { btn.disabled = false; });
+      });
+    }
     function setAll(v) {
       entries.forEach(function (e) {
         e.mat.visible = v;

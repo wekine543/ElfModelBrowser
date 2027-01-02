@@ -94,7 +94,7 @@ public sealed class MaterialPasteResult
 /// </summary>
 public sealed class MaterialStore
 {
-    private const int MaxEntries = 500;
+    public const int MaxEntries = 500;
     private readonly object _gate = new();
     private readonly string _modelsRoot;
     private readonly Action<string>? _log;
@@ -200,6 +200,31 @@ public sealed class MaterialStore
         _log?.Invoke("pasted material overrides " + id + " applied=" + result.Applied +
                      " unmatched=" + result.Unmatched.Count);
         return result;
+    }
+
+    /// <summary>
+    /// 把全局预设中与目标模型材质 ID 相同的项写入模型配置；已有调整保持不动。
+    /// 返回新写入的项数。
+    /// </summary>
+    public int ApplyPresets(string id, MaterialOverridesConfig presets, ISet<string> materialNames)
+    {
+        if (presets.Overrides.Count == 0 || materialNames.Count == 0) return 0;
+        var added = 0;
+        lock (_gate)
+        {
+            var current = Get(id);
+            var merged = new Dictionary<string, MaterialOverride>(current.Overrides, StringComparer.Ordinal);
+            foreach (var pair in presets.Overrides)
+            {
+                if (!materialNames.Contains(pair.Key) || merged.ContainsKey(pair.Key)) continue;
+                merged[pair.Key] = pair.Value;
+                added++;
+            }
+            if (added == 0) return 0;
+            AtomicFile.WriteJson(ModelPath(id), new MaterialOverridesConfig { Version = 1, Overrides = merged });
+        }
+        _log?.Invoke("applied global material presets " + id + " count=" + added);
+        return added;
     }
 
     private static MaterialOverridesConfig ParseAndNormalize(string json)

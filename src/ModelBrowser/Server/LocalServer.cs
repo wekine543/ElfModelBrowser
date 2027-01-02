@@ -26,6 +26,7 @@ public sealed class LocalServer : IAsyncDisposable
     private readonly BackgroundStore _background;
     private readonly ViewerStateStore _viewerState;
     private readonly MaterialStore _materials;
+    private readonly MaterialPresetStore _materialPresets;
     private readonly MotionStore _motions;
     private readonly PoseStore _poses;
     private readonly CharacterStore _characters;
@@ -59,6 +60,7 @@ public sealed class LocalServer : IAsyncDisposable
         _background = new BackgroundStore(_dataRoot, msg => ServerLog("BG " + msg));
         _viewerState = new ViewerStateStore(_dataRoot, msg => ServerLog("VIEWER " + msg));
         _materials = new MaterialStore(_dataRoot, msg => ServerLog("MAT " + msg));
+        _materialPresets = new MaterialPresetStore(_dataRoot, msg => ServerLog("PRESET " + msg));
         _motions = new MotionStore(_dataRoot, _library, msg => ServerLog("MOTION " + msg));
         try { _motions.MigrateLegacyModels(); }
         catch (Exception ex) { ServerLog("MOTION migrate failed: " + ex.Message); }
@@ -69,7 +71,8 @@ public sealed class LocalServer : IAsyncDisposable
         _cards = new CharacterCardStore(Path.Combine(_webRoot, "graph", "cards.json"), _dataRoot,
             msg => ServerLog("CARDS " + msg));
         _graphUi = new GraphUiStore(_dataRoot, msg => ServerLog("GRAPH " + msg));
-        _import = new ImportService(_dataRoot, _library, _textures, _motions, () => BaseUrl, Token, msg => ServerLog("IMPORT " + msg),
+        _import = new ImportService(_dataRoot, _library, _textures, _motions, _materials, _materialPresets,
+            () => BaseUrl, Token, msg => ServerLog("IMPORT " + msg),
             (characterId, modelId) => _characters.BindInternal(characterId, modelId));
     }
 
@@ -312,6 +315,24 @@ public sealed class LocalServer : IAsyncDisposable
                     return;
                 }
                 await WriteJsonAsync(res, 404, new { error = "接口不存在", path });
+                return;
+            }
+
+            // /api/material-presets
+            if (seg.Length == 2 && seg[1] == "material-presets")
+            {
+                if (method == "GET")
+                {
+                    await WriteJsonAsync(res, 200, _materialPresets.Get());
+                    return;
+                }
+                if (method == "PUT")
+                {
+                    var body = await ReadBodyAsync(req, 256 * 1024);
+                    await WriteJsonAsync(res, 200, _materialPresets.MergeFromJson(body));
+                    return;
+                }
+                await MethodNotAllowedAsync(res);
                 return;
             }
 

@@ -58,6 +58,8 @@ public sealed class ImportService : IAsyncDisposable
     private readonly LibraryStore _library;
     private readonly TextureLibraryService _textures;
     private readonly MotionStore _motionStore;
+    private readonly MaterialStore _materials;
+    private readonly MaterialPresetStore _materialPresets;
     private readonly Func<string> _baseUrl;
     private readonly string _token;
     private readonly Action<string>? _log;
@@ -83,13 +85,16 @@ public sealed class ImportService : IAsyncDisposable
         public string? BindCharacter;
     }
 
-    public ImportService(string dataRoot, LibraryStore library, TextureLibraryService textures, MotionStore motionStore, Func<string> baseUrl,
+    public ImportService(string dataRoot, LibraryStore library, TextureLibraryService textures, MotionStore motionStore,
+        MaterialStore materials, MaterialPresetStore materialPresets, Func<string> baseUrl,
         string token, Action<string>? log = null, Action<string, string>? onModelImported = null)
     {
         _dataRoot = Path.GetFullPath(dataRoot);
         _library = library;
         _textures = textures;
         _motionStore = motionStore;
+        _materials = materials;
+        _materialPresets = materialPresets;
         _baseUrl = baseUrl;
         _token = token;
         _log = log;
@@ -675,6 +680,7 @@ public sealed class ImportService : IAsyncDisposable
                 Thumbnail = null,
             };
             _library.WriteRecord(rec);
+            ApplyGlobalMaterialPresets(id, Path.Combine(dir, "model.glb"));
             _log?.Invoke("import ok " + jobId + " -> " + id + " " + name + " tris=" + stats.Triangles +
                          (isP2c ? " (p2c)" : ""));
             if (isP2c)
@@ -693,6 +699,22 @@ public sealed class ImportService : IAsyncDisposable
         {
             if (created) TryDeleteDir(dir);
             Fail(jobId, "写入模型库失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>新导入的模型按材质 ID 套用全局材质预设；失败只记日志，不影响导入。</summary>
+    private void ApplyGlobalMaterialPresets(string modelId, string glbPath)
+    {
+        try
+        {
+            var presets = _materialPresets.Get();
+            if (presets.Overrides.Count == 0) return;
+            var names = new HashSet<string>(GlbInspector.ReadMaterialNames(glbPath), StringComparer.Ordinal);
+            _materials.ApplyPresets(modelId, presets, names);
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke("global material presets failed " + modelId + ": " + ex.Message);
         }
     }
 

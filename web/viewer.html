@@ -849,6 +849,9 @@
       <button id="mpSaveState" type="button" title="把当前已勾选的材质保存为一个显示状态">保存当前状态</button>
       <button id="mpResetMats" type="button" title="清除本模型所有材质的反光/透明调整，恢复转换时的原始表现">重置材质调整</button>
     </div>
+    <div class="mp-save-row">
+      <button id="mpSavePreset" type="button" title="把本模型已调整的全部材质参数存为全局预设；相同材质 ID 再次保存会覆盖，之后新导入的模型会自动套用">存为全局预设</button>
+    </div>
     <div id="mpStateForm" class="mp-state-form" hidden>
       <div class="row">
         <input id="mpStateName" type="text" maxlength="24" placeholder="状态名称，如：只看头发" autocomplete="off">
