@@ -201,16 +201,62 @@ function cellBBox(cells) {
   };
 }
 
-// 枚举 1..maxN 格的六边形多格骨牌，挑面积/周长/长宽比综合最紧凑的形状。
-function buildCompactShapes(maxN) {
-  const norm = (cells) => {
-    let minq = Infinity, minr = Infinity;
-    for (const [q, r] of cells) { if (q < minq) minq = q; if (r < minr) minr = r; }
-    return cells.map(([q, r]) => [q - minq, r - minr]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+// 稳定哈希与可复现随机数：种子取自势力/小队名字，重跑生成器得到同一套布局。
+function seedFrom(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function seededRng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  const keyOf = (cells) => norm(cells).map(([q, r]) => K(q, r)).join(';');
+}
+function shuffled(list, rng) {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// 六边形格的旋转与镜像：把同一形状摆成各种朝向，邻接关系不变。
+const rotate60 = ([q, r]) => [q + r, -q];
+const mirror = ([q, r]) => [q + r, -r];
+function normalizeCells(cells) {
+  let minq = Infinity, minr = Infinity;
+  for (const [q, r] of cells) { if (q < minq) minq = q; if (r < minr) minr = r; }
+  return cells.map(([q, r]) => [q - minq, r - minr]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+}
+function orientationsOf(cells) {
+  const out = [];
+  const seen = new Set();
+  let cur = cells;
+  for (let i = 0; i < 6; i++) {
+    for (const c of [cur, cur.map(mirror)]) {
+      const n = normalizeCells(c);
+      const k = n.map(([q, r]) => K(q, r)).join(';');
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(n);
+    }
+    cur = cur.map(rotate60);
+  }
+  return out;
+}
+
+// 枚举 1..maxN 格的六边形多格骨牌，按旋转/镜像归类后保留若干种紧凑形状及其全部朝向。
+// 同一人数的小队不再共用唯一最紧凑形状，而是从候选池里轮换，避免所有小队一个样。
+const SHAPE_POOL_MAX = 12;
+function buildShapeCatalog(maxN) {
+  const keyOf = (cells) => cells.map(([q, r]) => K(q, r)).join(';');
   let current = new Map([['0,0', [[0, 0]]]]);
-  const result = { 1: [[0, 0]] };
+  const catalog = { 1: [{ score: 0, orientations: [[[0, 0]]] }] };
   for (let n = 2; n <= maxN; n++) {
     const next = new Map();
     for (const cells of current.values()) {
@@ -220,37 +266,93 @@ function buildCompactShapes(maxN) {
           const nq = q + dq, nr = r + dr;
           if (set.has(K(nq, nr))) continue;
           const cand = [...cells, [nq, nr]];
-          const k = keyOf(cand);
-          if (!next.has(k)) next.set(k, norm(cand));
+          const k = keyOf(normalizeCells(cand));
+          if (!next.has(k)) next.set(k, normalizeCells(cand));
         }
       }
     }
     current = next;
-    let best = null;
+    const free = new Map();
     for (const cells of current.values()) {
+      const orients = orientationsOf(cells);
+      const canon = orients.map(keyOf).sort()[0];
+      if (free.has(canon)) continue;
       const set = new Set(cells.map(([q, r]) => K(q, r)));
       let perim = 0;
       for (const [q, r] of cells) for (const [dq, dr] of HEX_NB) if (!set.has(K(q + dq, r + dr))) perim++;
       const bb = cellBBox(cells);
       const aspect = Math.max(bb.w / bb.h, bb.h / bb.w);
       const score = bb.w * bb.h + perim * 1.8 + (aspect - 1) * 40;
-      if (!best || score < best.score) best = { score, cells };
+      free.set(canon, { score, orientations: orients });
     }
-    result[n] = best.cells;
+    const sorted = [...free.values()].sort((a, b) => a.score - b.score);
+    const cutoff = sorted[0].score * 1.3;
+    catalog[n] = sorted.slice(0, SHAPE_POOL_MAX).filter((s, i) => i === 0 || s.score <= cutoff);
   }
-  return result;
+  return catalog;
 }
 
-const SHAPES = buildCompactShapes(10);
+const SHAPE_CATALOG = buildShapeCatalog(Math.max(1, ...squads.map((s) => s.characters.length)));
+
+// 给每支小队分配形状与朝向：同人数的小队按稳定哈希排开轮换形状池，
+// 再各自挑一种朝向，让每个小队都像单独摆出来的。
+function assignSquadShapes() {
+  const bySize = new Map();
+  for (const sq of squads) {
+    if (!bySize.has(sq.characters.length)) bySize.set(sq.characters.length, []);
+    bySize.get(sq.characters.length).push(sq);
+  }
+  for (const [n, list] of bySize) {
+    const pool = SHAPE_CATALOG[n];
+    if (!pool || !pool.length) throw new Error('no hex shape for squad size ' + n);
+    const ordered = list.slice().sort((a, b) =>
+      seedFrom(a.factionId + '|' + a.name) - seedFrom(b.factionId + '|' + b.name));
+    ordered.forEach((sq, i) => {
+      const entry = pool[i % pool.length];
+      const orients = entry.orientations;
+      const pick = (seedFrom(sq.id + '|' + sq.name) + Math.floor(i / pool.length)) % orients.length;
+      sq._shape = orients[pick];
+    });
+  }
+}
+assignSquadShapes();
+
+// 候选与已占格子的接触方向须集中在同一侧（最多跨两个相邻方向），
+// 不让小队被塞进两面或多面夹击的凹槽里——那种摆法后续留缝时互相顶住推不开。
+function contactSpanOk(cells, occupied) {
+  const dirs = new Set();
+  for (const [q, r] of cells) {
+    for (let d = 0; d < 6; d++) {
+      if (occupied.has(K(q + HEX_NB[d][0], r + HEX_NB[d][1]))) dirs.add(d);
+    }
+  }
+  if (dirs.size <= 1) return true;
+  const sorted = [...dirs].sort((a, b) => a - b);
+  let maxGap = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    const next = i + 1 < sorted.length ? sorted[i + 1] : sorted[0] + 6;
+    maxGap = Math.max(maxGap, next - sorted[i]);
+  }
+  return 6 - maxGap <= 2;
+}
 
 // 把势力里的小队簇拼成一块紧凑的六边形领地（小队紧贴、共享六边形边）。
+// 人数相同的小队顺序打散，每个小队在贴边候选里按权重挑一个靠前位置而非总是最优，
+// 目标长宽比也按势力微调，让各势力的领地轮廓不重样。
 function packSquadsIntoFaction(f) {
+  const rng = seededRng(seedFrom('pack|' + f.id + '|' + f.name));
+  const baseAspect = 0.9 + rng() * 0.45;
   const occupied = new Set();
   let allCells = [];
-  const order = f.squads.slice().sort((a, b) => b.characters.length - a.characters.length || (a.id < b.id ? -1 : 1));
+  const bySize = new Map();
+  for (const sq of f.squads) {
+    if (!bySize.has(sq.characters.length)) bySize.set(sq.characters.length, []);
+    bySize.get(sq.characters.length).push(sq);
+  }
+  const order = [];
+  for (const n of [...bySize.keys()].sort((a, b) => b - a)) order.push(...shuffled(bySize.get(n), rng));
   for (const sq of order) {
-    const shape = SHAPES[sq.characters.length];
-    if (!shape) throw new Error('no hex shape for squad size ' + sq.characters.length + ': ' + sq.name);
+    const shape = sq._shape;
     if (!occupied.size) {
       sq._cells = shape.map(([q, r]) => [q, r]);
     } else {
@@ -262,7 +364,8 @@ function packSquadsIntoFaction(f) {
           if (!occupied.has(bk)) boundary.add(bk);
         }
       }
-      let best = null;
+      const targetAspect = baseAspect + (rng() - 0.5) * 0.2;
+      const candidates = [];
       const seen = new Set();
       for (const bk of boundary) {
         const [aq, ar] = bk.split(',').map(Number);
@@ -275,16 +378,19 @@ function packSquadsIntoFaction(f) {
           seen.add(pk);
           let adj = 0;
           for (const [q, r] of cells) for (const [dq, dr] of HEX_NB) if (occupied.has(K(q + dq, r + dr))) adj++;
-          if (!adj) continue;
+          if (!adj || !contactSpanOk(cells, occupied)) continue;
           const comb = [...allCells, ...cells];
           const bb = cellBBox(comb);
           const aspect = bb.w / bb.h;
-          const score = -adj * 10000 + bb.w * bb.h * 30 + Math.abs(Math.log(aspect / 1.08)) * 3000;
-          if (!best || score < best.score) best = { score, cells };
+          const score = -adj * 10000 + bb.w * bb.h * 30 + Math.abs(Math.log(aspect / targetAspect)) * 3000;
+          candidates.push({ score, cells });
         }
       }
-      if (!best) throw new Error('pack squad failed: ' + f.name + ' / ' + sq.name);
-      sq._cells = best.cells;
+      if (!candidates.length) throw new Error('pack squad failed: ' + f.name + ' / ' + sq.name);
+      candidates.sort((a, b) => a.score - b.score);
+      const best = candidates[0].score;
+      const near = candidates.slice(0, 6).filter((c) => c.score <= best + 260);
+      sq._cells = near[Math.floor(Math.pow(rng(), 1.8) * near.length)].cells;
     }
     for (const [q, r] of sq._cells) {
       occupied.add(K(q, r));
@@ -295,12 +401,13 @@ function packSquadsIntoFaction(f) {
   for (const [q, r] of allCells) { if (q < minq) minq = q; if (r < minr) minr = r; }
   for (const sq of f.squads) sq._cells = sq._cells.map(([q, r]) => [q - minq, r - minr]);
   f._cells = allCells.map(([q, r]) => [q - minq, r - minr]);
-  // 队内成员依次落到小队的六边形格子上。
+  // 队内成员在格子里随机落位，避免每位人物在簇里的相对位置也千篇一律。
   for (const sq of f.squads) {
-    const cellsSorted = sq._cells.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const memberRng = seededRng(seedFrom('members|' + sq.id + '|' + sq.name));
+    const cells = shuffled(sq._cells, memberRng);
     sq.characters.forEach((c, i) => {
-      c.q = cellsSorted[i][0];
-      c.r = cellsSorted[i][1];
+      c.q = cells[i][0];
+      c.r = cells[i][1];
     });
   }
 }
@@ -337,7 +444,6 @@ function markOccupied(cells) {
 }
 
 for (const f of order) {
-  let best = null;
   if (!placedCells.length) {
     f._off = [2, 2];
     f._cells = f._cells.map(([q, r]) => [q + 2, r + 2]);
@@ -350,6 +456,7 @@ for (const f of order) {
     markOccupied(f._cells);
     continue;
   }
+  let best = null;
   const maxAbs = 40;
   const q0 = Math.max(-maxAbs, qMin - RANGE_PAD);
   const q1 = Math.min(maxAbs, qMax + RANGE_PAD);
@@ -411,7 +518,7 @@ for (const f of factions) {
 
 // 同一势力的不同小队在视觉上留一条窄缝：小队内部格子仍严格对齐六边形网格（整支小队刚性平移），
 // 只把相邻小队沿格子连线方向推开 SQUAD_GAP 像素，让小队划分更清楚；q/r 邻接与势力轮廓保持原样。
-const SQUAD_GAP = 9;
+const SQUAD_GAP = 8;
 function spreadSquadsApart() {
   const TOUCH = HEX_H; // 相邻格子中心距 √3R（六边形贴边时的中心距）
   const TARGET = TOUCH + SQUAD_GAP;

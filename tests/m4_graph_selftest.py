@@ -160,6 +160,19 @@ def main():
                     squad_gaps.append(dist - H)
         assert squad_gaps and min(squad_gaps) > 5, ("squads not visually separated", min(squad_gaps) if squad_gaps else None)
         assert max(squad_gaps) < 25, ("squad gap too large", max(squad_gaps))
+        # 排布多样：同人数的小队与同人数的大势力都不再共用一种蜂窝形状。
+        def normalized_shape(members):
+            mq = min(c["q"] for c in members)
+            mr = min(c["r"] for c in members)
+            return tuple(sorted((c["q"] - mq, c["r"] - mr) for c in members))
+        shapes_by_size = {}
+        for s_obj in squads:
+            mine = [c for c in chars if c["squadId"] == s_obj["id"]]
+            shapes_by_size.setdefault(len(mine), set()).add(normalized_shape(mine))
+        assert len(shapes_by_size[5]) >= 8, ("five-member squads should not all share one shape", len(shapes_by_size[5]))
+        big_faction_shapes = {normalized_shape([c for c in chars if c["factionId"] == f_obj["id"]])
+                              for f_obj in factions if f_obj["characterCount"] == 20}
+        assert len(big_faction_shapes) >= 3, ("large factions should not all share one outline", len(big_faction_shapes))
         print("PASS  hex honeycomb: 191 unique cells, squads contiguous with a narrow visual gap between squads, a cell ring separates factions")
         print("PASS  graph dataset: 191 characters / 14 factions / 38 squads / 386 edges / 772 relation labels / 191 avatars")
 
