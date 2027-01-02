@@ -645,6 +645,11 @@ EYE_REFLECT_MIN_SCORE = 3.0
 # with this tuned baseline: fully opaque, matte, subtle 0.07x reflection.
 HAIR_DEFAULTS = dict(opacity=1.0, roughness=0.0, metalness=0.0, reflect=0.07)
 
+# Every skin-group material starts with this roughness baseline. The viewer
+# treats it as the material default (shown in the panel without an "adjusted"
+# marker) and "reset to default" restores it.
+SKIN_DEFAULTS = dict(roughness=0.50)
+
 
 def _eye_reflect_score(m):
     """How strongly a material looks like an eye reflection shell."""
@@ -2536,6 +2541,8 @@ def export_glb(snap, p2c_dir, out_path, name, mirror=True, tex_flip=True,
         grp = m.get('group') or material_group_hint(m.get('name', ''), m.get('shader', ''))
         if grp == '头发':
             defs = HAIR_DEFAULTS
+        elif grp == '皮肤':
+            defs = SKIN_DEFAULTS
         elif mi == eye_refl_mi:
             defs = EYE_REFLECT_DEFAULTS
         else:

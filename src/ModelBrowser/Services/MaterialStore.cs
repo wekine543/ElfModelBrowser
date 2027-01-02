@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace ModelBrowser.Services;
 
@@ -35,6 +36,40 @@ public sealed class MaterialOverride
 public static class MaterialGroups
 {
     public static readonly string[] All = { "头发", "皮肤", "衣服", "五官", "其他" };
+    public const string Skin = "皮肤";
+    public const double SkinRoughnessDefault = 0.50;
+
+    private static readonly Regex HairKeyword = new("(hair|scalp|bangs|ponytail|braid|wig)", RegexOptions.Compiled);
+    private static readonly Regex ClothKeyword = new("(fabric|cloth|gown|skirt|dress|panty|pantie|lingerie|underwear|sock|stocking|sneaker|shoe|boot|glove|shirt|pants|shorts|jacket|coat|sweater|hoodie|belt|collar|sleeve|halter|strap|trim|outfit|uniform|costume|bikini|swimsuit|legging|tights|chest|waist|legs_\\d|exoflex)", RegexOptions.Compiled);
+    private static readonly Regex FaceKeyword = new("(pupil|iris|sclera|cornea|eyereflection|lacrimal|eyelash|eyebrow|brow|tear|nostril|lips|gums|teeth|tooth|tongue|innermouth|mouth|toenail|fingernail|nail|eye|shadow_side|shadow_top|reflect)", RegexOptions.Compiled);
+    private static readonly Regex SkinWholeWord = new("(^|[_\\-])(skin|body)([_\\-]|$)", RegexOptions.Compiled);
+    private static readonly Regex SkinSpecialName = new("^(legs|face|hands|shoulders|neck|hips|torso|nipples|forearms|feet|head|ears)-1$", RegexOptions.Compiled);
+    private static readonly HashSet<string> SkinNames = new(StringComparer.Ordinal)
+    {
+        "legs", "face", "hands", "hand", "shoulders", "shoulder", "neck", "hips", "hip",
+        "torso", "nipples", "forearms", "forearm", "feet", "foot", "head", "ears", "ear",
+        "arms", "arm", "thighs", "belly",
+    };
+
+    /// <summary>
+    /// 与查看页和转换器一致的名称兜底分组。查看页在材质存在有效的
+    /// extras.group（或用户手动分组）时优先使用显式分组。
+    /// </summary>
+    public static string NameOf(string? materialName)
+    {
+        var raw = materialName ?? "";
+        var n = Regex.Replace(raw, "^m\\d+_", "", RegexOptions.IgnoreCase).ToLowerInvariant();
+        if (Regex.IsMatch(raw, "^hair", RegexOptions.IgnoreCase) || HairKeyword.IsMatch(n)) return "头发";
+        if (ClothKeyword.IsMatch(n)) return "衣服";
+        if (FaceKeyword.IsMatch(n)) return "五官";
+        var baseName = Regex.Replace(n, "[-_ ]?\\d+$", "");
+        baseName = Regex.Replace(baseName, "-1$", "");
+        if (SkinSpecialName.IsMatch(n) || SkinNames.Contains(baseName) || SkinWholeWord.IsMatch(n)) return Skin;
+        return "其他";
+    }
+
+    public static bool IsKnown(string? group) =>
+        !string.IsNullOrEmpty(group) && Array.IndexOf(All, group) >= 0;
 }
 
 public sealed class MaterialOverridesConfig

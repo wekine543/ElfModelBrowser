@@ -564,6 +564,24 @@ public sealed class ImportService : IAsyncDisposable
         if (string.IsNullOrEmpty(prepared)) return;
         glbPath = prepared;
 
+        try
+        {
+            var skinDefaults = _textures.ApplySkinRoughnessDefault(glbPath);
+            var lodPath = LodSourcePath(glbPath);
+            GlbMaterialDefaultsResult? lodDefaults = null;
+            if (File.Exists(lodPath)) lodDefaults = _textures.ApplySkinRoughnessDefault(lodPath);
+            if (skinDefaults.Changed || (lodDefaults != null && lodDefaults.Changed))
+                _log?.Invoke("material defaults " + jobId + " skin=" + skinDefaults.SkinMaterials +
+                             " changed=" + skinDefaults.MaterialsChanged +
+                             (lodDefaults == null ? "" : " lodChanged=" + lodDefaults.MaterialsChanged));
+        }
+        catch (Exception ex)
+        {
+            Fail(jobId, "写入皮肤材质默认值失败：" + ex.Message);
+            _log?.Invoke("material defaults failed " + jobId + ": " + ex);
+            return;
+        }
+
         Update(jobId, j =>
         {
             j.Status = "importing";

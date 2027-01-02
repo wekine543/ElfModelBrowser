@@ -84,6 +84,13 @@ public sealed class GlbExternalizeResult
     public long StoreAddedBytes { get; set; }
 }
 
+public sealed class GlbMaterialDefaultsResult
+{
+    public bool Changed { get; set; }
+    public int SkinMaterials { get; set; }
+    public int MaterialsChanged { get; set; }
+}
+
 /// <summary>
 /// Content-addressed shared texture library. Model GLBs reference final PNG /
 /// JPEG / WebP bytes through standard glTF images[].uri entries; identical
@@ -421,6 +428,74 @@ public sealed class TextureLibraryService
             }
         }
         result.Changed = true;
+        return result;
+    }
+
+    /// <summary>
+    /// 新导入模型的皮肤类材质默认粗糙度为 0.50：把基线写入 glTF 材质的
+    /// extras.mbDefaults（查看页「恢复默认」回到这组值）。转换器已经写入
+    /// 的默认值不会重复改写；直接导入的 GLB 在这里补齐。没有皮肤材质时
+    /// 不重写文件。
+    /// </summary>
+    public GlbMaterialDefaultsResult ApplySkinRoughnessDefault(string path)
+    {
+        var result = new GlbMaterialDefaultsResult();
+        var header = ReadGlbHeader(path);
+        if (header.Root["materials"] is not JsonArray materials) return result;
+        foreach (var node in materials)
+        {
+            if (node is not JsonObject mat) continue;
+            var extras = mat["extras"] as JsonObject;
+            string? group = null;
+            if (extras?["group"] is JsonValue groupValue && groupValue.TryGetValue<string>(out var g))
+                group = g;
+            var effective = MaterialGroups.IsKnown(group) ? group! : MaterialGroups.NameOf(ReadString(mat, "name"));
+            if (effective != MaterialGroups.Skin) continue;
+            result.SkinMaterials++;
+            if (extras == null)
+            {
+                extras = new JsonObject();
+                mat["extras"] = extras;
+            }
+            if (extras["mbDefaults"] is not JsonObject defaults)
+            {
+                defaults = new JsonObject();
+                extras["mbDefaults"] = defaults;
+            }
+            if (defaults["roughness"] is JsonValue roughnessValue &&
+                roughnessValue.TryGetValue<double>(out var roughness) &&
+                Math.Abs(roughness - MaterialGroups.SkinRoughnessDefault) < 1e-9)
+                continue;
+            defaults["roughness"] = MaterialGroups.SkinRoughnessDefault;
+            result.MaterialsChanged++;
+        }
+        if (result.MaterialsChanged == 0) return result;
+
+        var temp = path + ".matdef.tmp";
+        var binTemp = path + ".matdef.bin.tmp";
+        try
+        {
+            if (header.BinLength > 0)
+            {
+                using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                           1024 * 1024, FileOptions.SequentialScan))
+                using (var binOut = new FileStream(binTemp, FileMode.Create, FileAccess.Write, FileShare.None,
+                           1024 * 1024, FileOptions.SequentialScan))
+                    CopyRange(source, header.BinOffset, binOut, header.BinLength, CancellationToken.None);
+            }
+            else
+            {
+                File.WriteAllBytes(binTemp, Array.Empty<byte>());
+            }
+            WriteGlbFromBin(header.Root, header.BinLength > 0 ? binTemp : null, temp);
+            File.Move(temp, path, overwrite: true);
+            result.Changed = true;
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { /* ignore */ }
+            try { if (File.Exists(binTemp)) File.Delete(binTemp); } catch { /* ignore */ }
+        }
         return result;
     }
 
@@ -944,13 +1019,13 @@ public sealed class TextureLibraryService
         }
     }
 
-    private static void WriteGlbFromBin(JsonObject root, string binPath, string outputPath)
+    private static void WriteGlbFromBin(JsonObject root, string? binPath, string outputPath)
     {
         var json = Encoding.UTF8.GetBytes(root.ToJsonString(JsonOut));
         var jsonPad = (4 - (json.Length & 3)) & 3;
-        var binLength = new FileInfo(binPath).Length;
+        var binLength = binPath == null ? 0 : new FileInfo(binPath).Length;
         var binPad = (int)((4 - (binLength & 3)) & 3);
-        var total = 12L + 8 + json.Length + jsonPad + 8 + binLength + binPad;
+        var total = 12L + 8 + json.Length + jsonPad + (binPath == null ? 0 : 8 + binLength + binPad);
         var dir = Path.GetDirectoryName(Path.GetFullPath(outputPath));
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         using var output = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None,
@@ -964,6 +1039,7 @@ public sealed class TextureLibraryService
         WriteUInt32(output, 0x4E4F534A);
         output.Write(json);
         for (var i = 0; i < jsonPad; i++) output.WriteByte(0x20);
+        if (binPath == null) return;
         WriteUInt32(output, (uint)(binLength + binPad));
         WriteUInt32(output, 0x004E4942);
         using (var bin = new FileStream(binPath, FileMode.Open, FileAccess.Read, FileShare.Read,
