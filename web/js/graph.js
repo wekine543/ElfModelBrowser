@@ -4,7 +4,6 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var SVG_NS = 'http://www.w3.org/2000/svg';
-  var STATE_KEY = 'mb_graph_ui_v1';
   var MODEL_WIDTH_MIN = 320;
   var MODEL_WIDTH_MAX = 1600;
   var cfg = null;
@@ -37,6 +36,7 @@
     fitScale: 0.2,
     minScale: 0.08,
     maxScale: 1.8,
+    savedUi: null,
     viewReady: false,
     viewPump: 0,
     animId: 0,
@@ -241,23 +241,38 @@
     return null;
   }
 
-  function loadSaved() {
-    try { return JSON.parse(sessionStorage.getItem(STATE_KEY) || 'null'); } catch (e) { return null; }
+  // 上次选中的人物、画布视口与搜索词存到本地服务的数据目录，重启后仍在。
+  function stateSnapshot() {
+    return {
+      selected: st.selected || null,
+      query: st.query || '',
+      view: { x: st.view.x, y: st.view.y, scale: st.view.scale },
+      layoutWidth: st.layout ? st.layout.width : 0,
+      layoutHeight: st.layout ? st.layout.height : 0
+    };
   }
 
   function saveState() {
+    if (!st.loaded || !st.built || !st.layout) return;
     try {
-      sessionStorage.setItem(STATE_KEY, JSON.stringify({
-        selected: st.selected,
-        view: { x: st.view.x, y: st.view.y, scale: st.view.scale },
-        query: st.query
-      }));
+      var p = cfg.api('/api/graph/ui', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(stateSnapshot()),
+        keepalive: true
+      });
+      if (p && p.catch) p.catch(function () { /* 保存失败不打断浏览 */ });
     } catch (e) { /* ignore */ }
   }
 
   function saveStateSoon() {
     if (st.saveTimer) clearTimeout(st.saveTimer);
     st.saveTimer = setTimeout(function () { st.saveTimer = 0; saveState(); }, 180);
+  }
+
+  function flushState() {
+    if (st.saveTimer) { clearTimeout(st.saveTimer); st.saveTimer = 0; }
+    saveState();
   }
 
   // -------------------------------------------------------- data loading --
@@ -274,6 +289,7 @@
 
   function populate(res) {
     st.data = res || {};
+    if (!st.viewReady && res && res.ui) st.savedUi = res.ui;
     var layout = st.data.layout || { width: 3000, height: 2000, nodeW: 104, nodeH: 132 };
     st.layout = {
       width: Number(layout.width) || 3000,
@@ -1110,6 +1126,7 @@
     });
     placeSquadLabels();
 
+    buildMinimap();
     st.built = true;
     updateNodeBindingsAll();
     updateHud();
@@ -1301,6 +1318,7 @@
     if (stage.dataset.lod !== lod) stage.dataset.lod = lod;
     var scaleEl = $('gzScale');
     if (scaleEl) scaleEl.textContent = Math.round(v.scale * 100) + '%';
+    updateMinimapView();
   }
 
   function cancelAnim() {
@@ -1325,20 +1343,28 @@
     st.animId = requestAnimationFrame(step);
   }
 
-  function fitAll(animate) {
-    var vp = viewportSize();
-    if (vp.w < 40 || vp.h < 40) return;
+  function fitMetrics(vp) {
     var w = st.layout.width, h = st.layout.height;
     var padX = 36, topPad = 56, bottomPad = 30;
     var availW = vp.w - padX * 2;
     var availH = vp.h - topPad - bottomPad;
     var s = Math.min(availW / w, availH / h);
     s = Math.max(0.07, Math.min(s, 1.2));
-    st.fitScale = s;
-    st.minScale = Math.max(0.05, s * 0.72);
-    var target = { scale: s, x: (vp.w - w * s) / 2, y: topPad + (availH - h * s) / 2 };
-    if (animate) animateTo(target);
-    else { st.view = target; applyView(); updateZoomButtons(); saveStateSoon(); }
+    return {
+      fitScale: s,
+      minScale: Math.max(0.05, s * 0.72),
+      target: { scale: s, x: (vp.w - w * s) / 2, y: topPad + (availH - h * s) / 2 }
+    };
+  }
+
+  function fitAll(animate) {
+    var vp = viewportSize();
+    if (vp.w < 40 || vp.h < 40) return;
+    var fit = fitMetrics(vp);
+    st.fitScale = fit.fitScale;
+    st.minScale = fit.minScale;
+    if (animate) animateTo(fit.target);
+    else { st.view = fit.target; applyView(); updateZoomButtons(); saveStateSoon(); }
   }
 
   function focusRect(rect, opts) {
@@ -1414,6 +1440,97 @@
     if (scaleEl) scaleEl.textContent = Math.round(st.view.scale * 100) + '%';
   }
 
+  // ---------------------------------------------------------- minimap ----
+
+  // 右下角小地图：每个势力按格子画成色块，白色矩形标出当前视口范围。
+  function buildMinimap() {
+    var svg = $('graphMinimapSvg');
+    if (!svg || !st.layout) return;
+    var W = st.layout.width, H = st.layout.height;
+    var r = st.layout.hexR || 92;
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    var html = '<g class="gm-factions">';
+    st.factions.forEach(function (f) {
+      html += '<g fill="' + esc(f.color || '#8ab4ff') + '">';
+      st.chars.forEach(function (c) {
+        if (c.factionId !== f.id) return;
+        html += '<path class="gm-hex" d="' + hexPath(c.x, c.y, r * 0.97) + '"></path>';
+      });
+      html += '</g>';
+    });
+    html += '</g>' +
+      '<circle id="graphMinimapSel" class="gm-sel" cx="0" cy="0" r="0" visibility="hidden"></circle>' +
+      '<rect id="graphMinimapView" class="gm-view" x="0" y="0" width="0" height="0" visibility="hidden"></rect>';
+    svg.innerHTML = html;
+    updateMinimapSelection();
+    updateMinimapView();
+  }
+
+  function updateMinimapView() {
+    var rect = $('graphMinimapView');
+    if (!rect || !st.layout) return;
+    var vp = viewportSize();
+    var v = st.view;
+    if (!(vp.w > 0 && vp.h > 0 && v.scale > 0)) return;
+    var W = st.layout.width, H = st.layout.height;
+    var x1 = Math.max(0, Math.min(W, -v.x / v.scale));
+    var y1 = Math.max(0, Math.min(H, -v.y / v.scale));
+    var x2 = Math.max(0, Math.min(W, (vp.w - v.x) / v.scale));
+    var y2 = Math.max(0, Math.min(H, (vp.h - v.y) / v.scale));
+    var w = x2 - x1, h = y2 - y1;
+    if (w <= 0 || h <= 0) {
+      rect.setAttribute('visibility', 'hidden');
+      return;
+    }
+    rect.setAttribute('visibility', 'visible');
+    rect.setAttribute('x', x1.toFixed(1));
+    rect.setAttribute('y', y1.toFixed(1));
+    rect.setAttribute('width', w.toFixed(1));
+    rect.setAttribute('height', h.toFixed(1));
+  }
+
+  function updateMinimapSelection() {
+    var dot = $('graphMinimapSel');
+    if (!dot) return;
+    var c = st.selected && st.byId[st.selected];
+    if (!c || !st.layout) {
+      dot.setAttribute('visibility', 'hidden');
+      return;
+    }
+    dot.setAttribute('cx', c.x.toFixed(1));
+    dot.setAttribute('cy', c.y.toFixed(1));
+    dot.setAttribute('r', String(Math.round((st.layout.hexR || 92) * 1.3)));
+    dot.setAttribute('visibility', 'visible');
+  }
+
+  // 首次拿到视口尺寸时恢复上次页面状态。画布尺寸变了（重新生成过布局）只恢复选中人物与搜索词，位置回到适应全图。
+  function applySavedState(vp) {
+    var saved = st.savedUi || null;
+    if (saved) {
+      if (saved.selected && st.byId[saved.selected]) st.selected = saved.selected;
+      if (typeof saved.query === 'string') st.query = saved.query;
+    }
+    var fit = fitMetrics(vp);
+    st.fitScale = fit.fitScale;
+    st.minScale = fit.minScale;
+    var view = saved && saved.view;
+    var sameLayout = saved && Number(saved.layoutWidth) === st.layout.width && Number(saved.layoutHeight) === st.layout.height;
+    if (view && sameLayout && isFinite(view.x) && isFinite(view.y) && isFinite(view.scale) && view.scale > 0) {
+      st.view = { x: Number(view.x), y: Number(view.y), scale: clampScale(Number(view.scale)) };
+      applyView();
+    } else {
+      fitAll(false);
+    }
+    var searchEl = $('search');
+    if (searchEl) searchEl.value = st.query;
+    applySelectionUI();
+    if (st.selected) renderDetail();
+    refreshSearchUI(true);
+    hideSearchResults();
+    updateZoomButtons();
+  }
+
   function pumpView() {
     if (st.viewPump) cancelAnimationFrame(st.viewPump);
     var tries = 0;
@@ -1425,23 +1542,9 @@
       }
       st.viewPump = 0;
       if (!st.viewReady) {
-        var saved = loadSaved();
         st.viewReady = true;
-        if (saved && saved.view && isFinite(saved.view.scale) && saved.view.scale > 0 && saved.selected && st.byId[saved.selected]) {
-          st.view = { x: Number(saved.view.x) || 0, y: Number(saved.view.y) || 0, scale: Number(saved.view.scale) || 0.2 };
-          if (typeof saved.query === 'string') st.query = saved.query;
-          st.selected = saved.selected;
-          st.minScale = Math.max(0.05, st.view.scale * 0.5);
-          var searchEl = $('search');
-          if (searchEl) searchEl.value = st.query;
-          applyView();
-          applySelectionUI();
-          renderDetail();
-          refreshSearchUI(true);
-          updateZoomButtons();
-          return;
-        }
-        fitAll(false);
+        applySavedState(vp);
+        return;
       } else {
         applyView();
       }
@@ -1483,6 +1586,7 @@
     var stage = $('graphStage');
     if (!stage) return;
     var sel = st.selected;
+    updateMinimapSelection();
     var neighbors = {};
     if (sel && st.incident[sel]) st.incident[sel].forEach(function (it) { neighbors[it.otherId] = true; });
 
@@ -2877,6 +2981,7 @@
   function setQuery(q) {
     st.query = String(q == null ? '' : q);
     refreshSearchUI(false);
+    saveStateSoon();
   }
 
   function refreshSearchUI(force) {
@@ -2951,6 +3056,7 @@
     st.query = '';
     if (searchEl) searchEl.value = '';
     refreshSearchUI(false);
+    saveStateSoon();
     hideSearchResults();
     selectCharacter(id, { zoom: true });
     if (searchEl) searchEl.blur();
@@ -2963,7 +3069,7 @@
     vp.addEventListener('pointerdown', function (e) {
       if (e.button !== 0) return;
       if (e.target && e.target.closest &&
-        e.target.closest('.graph-model,.graph-detail,.graph-zoom,.graph-hud,.graph-drop-hint,.g-node,.g-faction-label,.g-squad-label,.g-rel-label,button,a,input')) return;
+        e.target.closest('.graph-model,.graph-detail,.graph-zoom,.graph-hud,.graph-drop-hint,.graph-minimap,.g-node,.g-faction-label,.g-squad-label,.g-rel-label,button,a,input')) return;
       var fid = e.target && e.target.getAttribute ? e.target.getAttribute('data-fid') : null;
       st.drag = { px: e.clientX, py: e.clientY, vx: st.view.x, vy: st.view.y, moved: false, fid: fid };
       try { vp.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
@@ -3000,7 +3106,7 @@
     vp.addEventListener('wheel', function (e) {
       // 侧边栏（人物卡）内滚轮只滚动内容，不缩放关系图
       var t = e.target;
-      if (t && t.closest && t.closest('#graphDetail,#graphModel')) return;
+      if (t && t.closest && t.closest('#graphDetail,#graphModel,.graph-minimap')) return;
       e.preventDefault();
       var rect = vp.getBoundingClientRect();
       var mx = e.clientX - rect.left, my = e.clientY - rect.top;
@@ -3024,6 +3130,58 @@
     $('gzFocus').addEventListener('click', function () {
       if (st.selected) focusNeighborhood(st.selected);
     });
+
+    // 小地图：点击或拖动把主画布视口中心移到对应位置。
+    var mini = $('graphMinimap');
+    if (mini) {
+      var miniDragId = null;
+      function minimapWorld(e) {
+        var svg = $('graphMinimapSvg');
+        if (!svg || !st.layout) return null;
+        var r = svg.getBoundingClientRect();
+        if (!(r.width > 0 && r.height > 0)) return null;
+        var W = st.layout.width, H = st.layout.height;
+        var k = Math.min(r.width / W, r.height / H);
+        var ox = (r.width - W * k) / 2, oy = (r.height - H * k) / 2;
+        var x = (e.clientX - r.left - ox) / k;
+        var y = (e.clientY - r.top - oy) / k;
+        return { x: Math.max(0, Math.min(W, x)), y: Math.max(0, Math.min(H, y)) };
+      }
+      function jumpMini(e) {
+        var pt = minimapWorld(e);
+        if (!pt) return false;
+        var vpS = viewportSize();
+        if (!(vpS.w > 40 && vpS.h > 40)) return false;
+        cancelAnim();
+        st.view.x = vpS.w / 2 - pt.x * st.view.scale;
+        st.view.y = vpS.h / 2 - pt.y * st.view.scale;
+        applyView();
+        return true;
+      }
+      mini.addEventListener('pointerdown', function (e) {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!jumpMini(e)) return;
+        miniDragId = e.pointerId;
+        mini.classList.add('dragging');
+        try { mini.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      });
+      mini.addEventListener('pointermove', function (e) {
+        if (miniDragId !== e.pointerId) return;
+        jumpMini(e);
+      });
+      function endMiniDrag(e) {
+        if (miniDragId !== e.pointerId) return;
+        miniDragId = null;
+        mini.classList.remove('dragging');
+        try { mini.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        saveStateSoon();
+      }
+      mini.addEventListener('pointerup', endMiniDrag);
+      mini.addEventListener('pointercancel', endMiniDrag);
+      mini.addEventListener('wheel', function (e) { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+    }
 
     var cardsExportBtn = $('cardsExportBtn');
     if (cardsExportBtn) cardsExportBtn.addEventListener('click', openCardsExport);
@@ -3077,6 +3235,7 @@
       var ro = new ResizeObserver(function () {
         if (!st.active || !st.loaded) return;
         if (!st.viewReady) pumpView();
+        else updateMinimapView();
       });
       ro.observe(vp);
     }
@@ -3100,6 +3259,10 @@
       var t = e.target;
       if (t && t.tagName && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
       closeModelViewer();
+    });
+    window.addEventListener('pagehide', function () { if (st.loaded && st.built) flushState(); });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden' && st.loaded && st.built) flushState();
     });
   }
 
@@ -3128,7 +3291,7 @@
     if (st.modelViewer) closeModelViewer();
     hideSearchResults();
     setDropHover(null);
-    saveState();
+    flushState();
   }
 
   function markPendingImport(characterId, job) {

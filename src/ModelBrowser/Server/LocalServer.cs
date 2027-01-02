@@ -30,6 +30,7 @@ public sealed class LocalServer : IAsyncDisposable
     private readonly PoseStore _poses;
     private readonly CharacterStore _characters;
     private readonly CharacterCardStore _cards;
+    private readonly GraphUiStore _graphUi;
     private readonly ImportService _import;
     private readonly object _logLock = new();
 
@@ -67,6 +68,7 @@ public sealed class LocalServer : IAsyncDisposable
             msg => ServerLog("CHAR " + msg));
         _cards = new CharacterCardStore(Path.Combine(_webRoot, "graph", "cards.json"), _dataRoot,
             msg => ServerLog("CARDS " + msg));
+        _graphUi = new GraphUiStore(_dataRoot, msg => ServerLog("GRAPH " + msg));
         _import = new ImportService(_dataRoot, _library, _textures, _motions, () => BaseUrl, Token, msg => ServerLog("IMPORT " + msg),
             (characterId, modelId) => _characters.BindInternal(characterId, modelId));
     }
@@ -617,7 +619,42 @@ public sealed class LocalServer : IAsyncDisposable
                     characters = data.Characters,
                     edges = data.Edges,
                     bindings,
+                    ui = _graphUi.Get(),
                 });
+                return;
+            }
+
+            // /api/graph/ui — 关系网页面上次停留的位置、选中人物与搜索词
+            if (seg.Length == 3 && seg[1] == "graph" && seg[2] == "ui")
+            {
+                if (method == "GET")
+                {
+                    await WriteJsonAsync(res, 200, _graphUi.Get());
+                    return;
+                }
+                if (method == "POST")
+                {
+                    string body;
+                    try
+                    {
+                        body = await ReadBodyAsync(req);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        await WriteJsonAsync(res, 400, new { error = ex.Message });
+                        return;
+                    }
+                    try
+                    {
+                        await WriteJsonAsync(res, 200, _graphUi.Save(body));
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        await WriteJsonAsync(res, 400, new { error = ex.Message });
+                    }
+                    return;
+                }
+                await MethodNotAllowedAsync(res);
                 return;
             }
 

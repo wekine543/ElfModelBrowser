@@ -255,6 +255,30 @@ body.characters-mode .search input { user-select: text; }
 .graph-zoom button:disabled { opacity: .35; cursor: default; }
 .graph-zoom .gz-ico { width: 29px; padding: 0; font-size: 16px; line-height: 27px; }
 .graph-zoom .gz-scale { font-size: 10.5px; color: #8b9ab3; padding: 0 3px; min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
+.graph-minimap {
+  position: absolute; right: 16px; bottom: 16px; z-index: 7;
+  width: 232px; padding: 5px; border-radius: 6px;
+  background: rgba(18, 27, 40, .88); border: 1px solid rgba(255, 255, 255, .16);
+  box-shadow: 0 8px 22px rgba(8, 12, 20, .38);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  cursor: pointer; touch-action: none; user-select: none;
+}
+.graph-minimap.dragging { cursor: grabbing; }
+.graph-minimap-svg { display: block; width: 100%; height: auto; border-radius: 3px; background: rgba(9, 14, 23, .6); }
+.graph-minimap .gm-hex { stroke: rgba(9, 14, 23, .5); stroke-width: 10; }
+.graph-minimap .gm-view {
+  fill: rgba(255, 255, 255, .16); stroke: #ffffff; stroke-width: 1.6;
+  vector-effect: non-scaling-stroke; pointer-events: none;
+}
+.graph-minimap .gm-sel {
+  fill: rgba(255, 255, 255, .18); stroke: #ffd166; stroke-width: 2.4;
+  vector-effect: non-scaling-stroke; pointer-events: none;
+}
+/* 人物详情打开时小地图让到侧栏左边，避免被侧栏挡住 */
+.graph-detail:not([hidden]) ~ .graph-minimap { right: 452px; }
+@media (max-width: 980px) {
+  .graph-detail:not([hidden]) ~ .graph-minimap { display: none; }
+}
 .graph-drop-hint {
   position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 9;
   padding: 7px 15px; border-radius: 3px; font-size: 12.5px; color: #fff3d1;
